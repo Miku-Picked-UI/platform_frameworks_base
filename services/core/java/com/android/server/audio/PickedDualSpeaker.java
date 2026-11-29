@@ -22,6 +22,7 @@ import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioRecord;
+import android.media.AudioSystem;
 import android.media.AudioTrack;
 import android.media.audiopolicy.AudioMix;
 import android.media.audiopolicy.AudioMixingRule;
@@ -93,6 +94,7 @@ final class PickedDualSpeaker {
     private static final int SILENCE_STANDBY_BLOCKS = 200; // ~2 seconds of silence
 
     private final Context mContext;
+    private final AudioService mAudioService;
     private final AudioManager mAudioManager;
     private final BluetoothAdapter mBluetoothAdapter;
     private final Handler mHandler;
@@ -119,9 +121,12 @@ final class PickedDualSpeaker {
     private volatile boolean mDualBtActive = false;
     private volatile AudioTrack mTrackA;
     private volatile AudioTrack mTrackB;
+    private volatile int mInternalDeviceA = AudioSystem.DEVICE_NONE;
+    private volatile int mInternalDeviceB = AudioSystem.DEVICE_NONE;
 
-    PickedDualSpeaker(Context context) {
+    PickedDualSpeaker(Context context, AudioService audioService) {
         mContext = context;
+        mAudioService = audioService;
         mAudioManager = context.getSystemService(AudioManager.class);
         final BluetoothManager bm = context.getSystemService(BluetoothManager.class);
         mBluetoothAdapter = bm != null ? bm.getAdapter() : BluetoothAdapter.getDefaultAdapter();
@@ -148,6 +153,13 @@ final class PickedDualSpeaker {
         final BroadcastReceiver receiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
+                if (AudioManager.VOLUME_CHANGED_ACTION.equals(intent.getAction())) {
+                    final int stream = intent.getIntExtra(AudioManager.EXTRA_VOLUME_STREAM_TYPE, -1);
+                    if (stream == AudioManager.STREAM_MUSIC) {
+                        syncMediaVolumeAcrossSpeakers();
+                    }
+                    return;
+                }
                 schedule();
             }
         };
@@ -155,6 +167,7 @@ final class PickedDualSpeaker {
         filter.addAction(Intent.ACTION_USER_SWITCHED);
         filter.addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED);
         filter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
+        filter.addAction(AudioManager.VOLUME_CHANGED_ACTION);
         mContext.registerReceiverAsUser(receiver, UserHandle.ALL, filter, null, mHandler);
 
         mAudioManager.registerAudioDeviceCallback(new AudioDeviceCallback() {
@@ -582,7 +595,14 @@ final class PickedDualSpeaker {
             mActiveRouteKey = routeKey;
             mTrackA = trackA;
             mTrackB = trackB;
+            mInternalDeviceA = devA != null
+                    ? AudioDeviceInfo.convertDeviceTypeToInternalDevice(devA.getType())
+                    : AudioSystem.DEVICE_NONE;
+            mInternalDeviceB = devB != null
+                    ? AudioDeviceInfo.convertDeviceTypeToInternalDevice(devB.getType())
+                    : AudioSystem.DEVICE_NONE;
             mRunning = true;
+            syncMediaVolumeAcrossSpeakers();
 
             record.startRecording();
             // Pin global session 0 effects (AxionFx) to REMOTE_SUBMIX master mix before the split.
@@ -630,6 +650,19 @@ final class PickedDualSpeaker {
         return track;
     }
 
+    private void syncMediaVolumeAcrossSpeakers() {
+        if (!mRunning || mDualBtActive) return;
+        final int vol = mAudioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+        final int devA = mInternalDeviceA;
+        final int devB = mInternalDeviceB;
+        if (devA != AudioSystem.DEVICE_NONE) {
+            mAudioService.setPickedDualSpeakerDeviceVolume(devA, vol);
+        }
+        if (devB != AudioSystem.DEVICE_NONE) {
+            mAudioService.setPickedDualSpeakerDeviceVolume(devB, vol);
+        }
+    }
+
     private void stopEngine() {
         setDualBtSecondary("");
         stopEngineKeepingDualBt();
@@ -641,6 +674,8 @@ final class PickedDualSpeaker {
         mActiveRouteKey = null;
         mTrackA = null;
         mTrackB = null;
+        mInternalDeviceA = AudioSystem.DEVICE_NONE;
+        mInternalDeviceB = AudioSystem.DEVICE_NONE;
 
         // Unpin global session 0 effects (AxionFx) BEFORE closing REMOTE_SUBMIX so
         // AudioFlinger moves AxionFx back to the normal output cleanly without

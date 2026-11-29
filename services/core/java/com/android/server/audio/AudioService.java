@@ -1966,7 +1966,7 @@ public class AudioService extends IAudioService.Stub
         // Miku-Picked UI: per-app volume and separate app sound
         new PickedAppAudio(mContext, mPlaybackMonitor).start();
         // Miku-Picked UI: dual speaker stereo / subwoofer+mid-high routing
-        new PickedDualSpeaker(mContext).start();
+        new PickedDualSpeaker(mContext, this).start();
         setupPermissionListener();
         scheduleLoadSoundEffects();
         mDeviceBroker.onSystemReady();
@@ -5974,6 +5974,15 @@ public class AudioService extends IAudioService.Stub
                     streamState,
                     0);
         }
+    }
+
+    /* package */ void setPickedDualSpeakerDeviceVolume(int internalDevice, int index) {
+        if (internalDevice == AudioSystem.DEVICE_NONE) return;
+        final VolumeStreamState streamState = getVssForStreamOrDefault(AudioSystem.STREAM_MUSIC);
+        final int target = index * 10;
+        if (streamState.getIndex(internalDevice) == target) return;
+        setStreamVolumeInt(AudioSystem.STREAM_MUSIC, target, internalDevice,
+                true /* force */, "PickedDualSpeaker", true /* hasModifyAudioSettings */);
     }
 
     /** get stream mute state. */
