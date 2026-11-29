@@ -6,6 +6,11 @@
 package com.android.server.audio;
 
 import android.app.ActivityManager;
+import android.bluetooth.BluetoothA2dp;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothProfile;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -35,15 +40,20 @@ import java.util.List;
 /**
  * Miku-Picked UI: Dual Speaker audio engine in system_server, next to AudioService.
  *
- * Routes media playback simultaneously to any two connected audio outputs (e.g. phone speaker +
- * Bluetooth, Bluetooth + USB, phone speaker + USB, A2DP + LE Audio, etc.) via a dynamic
- * ROUTE_FLAG_LOOP_BACK AudioPolicy and two preferred-device AudioTracks.
+ * Supports:
+ *   1. Any two distinct Android audio outputs (e.g. phone speaker + Bluetooth, Bluetooth + USB,
+ *      phone speaker + USB, Bluetooth A2DP + LE Audio, HDMI, etc.) via two preferred-device
+ *      AudioTracks.
+ *   2. Two Classic Bluetooth A2DP speakers simultaneously: sets Speaker A as primary A2DP and
+ *      Speaker B as picked_dual_bt_secondary (observed by A2dpService -> dual SBC split encoder),
+ *      packing Speaker A into the Left channel and Speaker B into the Right channel of a single
+ *      Bluetooth A2DP AudioTrack.
  *
  * AudioFlinger pins global session 0 effects (AxionFx) onto the REMOTE_SUBMIX master mix while
  * "picked_dual_speaker=1" is set, so AxionFx shapes the full signal once BEFORE the split:
- *   - Mode 0 (Stereo): Left -> Speaker A (L+L), Right -> Speaker B (R+R)
+ *   - Mode 0 (Stereo): Left -> Speaker A, Right -> Speaker B
  *   - Mode 1 (Subwoofer + Mid-High): 4th-order Linkwitz-Riley (24 dB/oct) active crossover
- *       at configurable frequency (60..250 Hz); Mono LP -> Subwoofer, Stereo HP -> Mid-High
+ *       at configurable frequency (60..250 Hz); Mono LP -> Subwoofer, HP -> Mid-High
  *   - Swap roles, per-speaker gain (-18..+6 dB) with soft-clip safety limiter,
  *     and millisecond delay sync (-300..+300 ms).
  */
@@ -61,6 +71,9 @@ final class PickedDualSpeaker {
     static final String KEY_GAIN_A = "picked_dual_speaker_gain_a";
     static final String KEY_GAIN_B = "picked_dual_speaker_gain_b";
     static final String KEY_DELAY_MS = "picked_dual_speaker_delay_ms";
+    static final String KEY_DUAL_BT_SECONDARY = "picked_dual_bt_secondary";
+
+    static final String BT_A2DP_PREFIX = "bt_a2dp:";
 
     static final int MODE_STEREO = 0;
     static final int MODE_SUBWOOFER = 1;
@@ -73,9 +86,11 @@ final class PickedDualSpeaker {
 
     private final Context mContext;
     private final AudioManager mAudioManager;
+    private final BluetoothAdapter mBluetoothAdapter;
     private final Handler mHandler;
     private final Runnable mUpdate = this::update;
 
+    private volatile BluetoothA2dp mA2dpProxy;
     private AudioPolicy mPolicy;
     private AudioMix mMix;
     private String mActiveRouteKey;
@@ -93,6 +108,8 @@ final class PickedDualSpeaker {
     PickedDualSpeaker(Context context) {
         mContext = context;
         mAudioManager = context.getSystemService(AudioManager.class);
+        final BluetoothManager bm = context.getSystemService(BluetoothManager.class);
+        mBluetoothAdapter = bm != null ? bm.getAdapter() : BluetoothAdapter.getDefaultAdapter();
         final HandlerThread thread = new HandlerThread(TAG);
         thread.start();
         mHandler = new Handler(thread.getLooper());
@@ -112,14 +129,17 @@ final class PickedDualSpeaker {
                     Settings.System.getUriFor(key), false, observer, UserHandle.USER_ALL);
         }
 
-        final BroadcastReceiver userReceiver = new BroadcastReceiver() {
+        final BroadcastReceiver receiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
                 schedule();
             }
         };
-        mContext.registerReceiverAsUser(userReceiver, UserHandle.ALL,
-                new IntentFilter(Intent.ACTION_USER_SWITCHED), null, mHandler);
+        final IntentFilter filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_USER_SWITCHED);
+        filter.addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED);
+        filter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
+        mContext.registerReceiverAsUser(receiver, UserHandle.ALL, filter, null, mHandler);
 
         mAudioManager.registerAudioDeviceCallback(new AudioDeviceCallback() {
             @Override
@@ -133,8 +153,35 @@ final class PickedDualSpeaker {
             }
         }, mHandler);
 
+        bindA2dpProxy();
         setActiveFlag(false);
+        setDualBtSecondary("");
         schedule();
+    }
+
+    private void bindA2dpProxy() {
+        if (mBluetoothAdapter == null) return;
+        try {
+            mBluetoothAdapter.getProfileProxy(mContext, new BluetoothProfile.ServiceListener() {
+                @Override
+                public void onServiceConnected(int profile, BluetoothProfile proxy) {
+                    if (profile == BluetoothProfile.A2DP && proxy instanceof BluetoothA2dp) {
+                        mA2dpProxy = (BluetoothA2dp) proxy;
+                        schedule();
+                    }
+                }
+
+                @Override
+                public void onServiceDisconnected(int profile) {
+                    if (profile == BluetoothProfile.A2DP) {
+                        mA2dpProxy = null;
+                        schedule();
+                    }
+                }
+            }, BluetoothProfile.A2DP);
+        } catch (RuntimeException e) {
+            Slog.w(TAG, "cannot bind A2DP profile proxy", e);
+        }
     }
 
     private void schedule() {
@@ -166,7 +213,37 @@ final class PickedDualSpeaker {
         }
     }
 
-    static boolean isEligibleOutput(AudioDeviceInfo d) {
+    private void setDualBtSecondary(String mac) {
+        try {
+            final String val = mac != null ? mac : "";
+            final String cur = Settings.System.getString(
+                    mContext.getContentResolver(), KEY_DUAL_BT_SECONDARY);
+            if (!val.equals(cur != null ? cur : "")) {
+                Settings.System.putString(
+                        mContext.getContentResolver(), KEY_DUAL_BT_SECONDARY, val);
+            }
+        } catch (RuntimeException e) {
+            Slog.w(TAG, "cannot update dual BT secondary", e);
+        }
+    }
+
+    private static final class OutputTarget {
+        final String key;
+        final AudioDeviceInfo audioDevice;
+        final BluetoothDevice btDevice;
+
+        OutputTarget(String key, AudioDeviceInfo audioDevice, BluetoothDevice btDevice) {
+            this.key = key;
+            this.audioDevice = audioDevice;
+            this.btDevice = btDevice;
+        }
+
+        boolean isBtA2dp() {
+            return btDevice != null;
+        }
+    }
+
+    static boolean isEligibleAudioDevice(AudioDeviceInfo d) {
         if (!d.isSink()) return false;
         switch (d.getType()) {
             case AudioDeviceInfo.TYPE_BUILTIN_SPEAKER:
@@ -195,21 +272,47 @@ final class PickedDualSpeaker {
         return d.getType() + ":" + (addr != null ? addr : "");
     }
 
-    private List<AudioDeviceInfo> getEligibleOutputs() {
-        final AudioDeviceInfo[] all = mAudioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
-        final List<AudioDeviceInfo> out = new ArrayList<>();
-        for (AudioDeviceInfo d : all) {
-            if (isEligibleOutput(d)) {
-                out.add(d);
+    private AudioDeviceInfo findActiveA2dpAudioDevice() {
+        for (AudioDeviceInfo d : mAudioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+            if (d.isSink() && d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) {
+                return d;
             }
+        }
+        return null;
+    }
+
+    private List<OutputTarget> getEligibleTargets() {
+        final List<OutputTarget> out = new ArrayList<>();
+        final BluetoothA2dp a2dp = mA2dpProxy;
+        List<BluetoothDevice> btConnected = null;
+        if (a2dp != null) {
+            try {
+                btConnected = a2dp.getConnectedDevices();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        final boolean hasBtList = btConnected != null && !btConnected.isEmpty();
+
+        if (hasBtList) {
+            for (BluetoothDevice bt : btConnected) {
+                if (bt != null && !TextUtils.isEmpty(bt.getAddress())) {
+                    out.add(new OutputTarget(BT_A2DP_PREFIX + bt.getAddress(), null, bt));
+                }
+            }
+        }
+
+        for (AudioDeviceInfo d : mAudioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+            if (!isEligibleAudioDevice(d)) continue;
+            if (hasBtList && d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) continue;
+            out.add(new OutputTarget(deviceKey(d), d, null));
         }
         return out;
     }
 
-    private AudioDeviceInfo findByKey(List<AudioDeviceInfo> list, String key) {
+    private OutputTarget findByKey(List<OutputTarget> list, String key) {
         if (TextUtils.isEmpty(key)) return null;
-        for (AudioDeviceInfo d : list) {
-            if (key.equals(deviceKey(d))) return d;
+        for (OutputTarget t : list) {
+            if (key.equals(t.key)) return t;
         }
         return null;
     }
@@ -233,8 +336,8 @@ final class PickedDualSpeaker {
             return;
         }
 
-        final List<AudioDeviceInfo> outputs = getEligibleOutputs();
-        if (outputs.size() < 2) {
+        final List<OutputTarget> targets = getEligibleTargets();
+        if (targets.size() < 2) {
             stopEngine();
             return;
         }
@@ -242,27 +345,64 @@ final class PickedDualSpeaker {
         final String wantKeyA = get(KEY_DEV_A, user);
         final String wantKeyB = get(KEY_DEV_B, user);
 
-        AudioDeviceInfo devA = findByKey(outputs, wantKeyA);
-        AudioDeviceInfo devB = findByKey(outputs, wantKeyB);
+        OutputTarget targetA = findByKey(targets, wantKeyA);
+        OutputTarget targetB = findByKey(targets, wantKeyB);
 
-        // If user left a slot unset, auto-pick from available outputs.
-        if (devA == null && TextUtils.isEmpty(wantKeyA)) {
-            for (AudioDeviceInfo d : outputs) {
-                if (devB == null || d.getId() != devB.getId()) {
-                    devA = d;
+        if (targetA == null && TextUtils.isEmpty(wantKeyA)) {
+            for (OutputTarget t : targets) {
+                if (targetB == null || !t.key.equals(targetB.key)) {
+                    targetA = t;
                     break;
                 }
             }
         }
-        if (devB == null && TextUtils.isEmpty(wantKeyB)) {
-            for (AudioDeviceInfo d : outputs) {
-                if (devA == null || d.getId() != devA.getId()) {
-                    devB = d;
+        if (targetB == null && TextUtils.isEmpty(wantKeyB)) {
+            for (OutputTarget t : targets) {
+                if (targetA == null || !t.key.equals(targetA.key)) {
+                    targetB = t;
                     break;
                 }
             }
         }
 
+        if (targetA == null || targetB == null || targetA.key.equals(targetB.key)) {
+            stopEngine();
+            return;
+        }
+
+        // Case 1: Two Classic Bluetooth A2DP speakers simultaneously!
+        if (targetA.isBtA2dp() && targetB.isBtA2dp()) {
+            if (mBluetoothAdapter != null) {
+                try {
+                    mBluetoothAdapter.setActiveDevice(
+                            targetA.btDevice, BluetoothAdapter.ACTIVE_DEVICE_AUDIO);
+                } catch (RuntimeException e) {
+                    Slog.w(TAG, "setActiveDevice failed for primary BT speaker", e);
+                }
+            }
+            setDualBtSecondary(targetB.btDevice.getAddress());
+
+            final AudioDeviceInfo a2dpDev = findActiveA2dpAudioDevice();
+            if (a2dpDev == null) {
+                // Wait for AudioDeviceCallback once Bluetooth A2DP sink appears.
+                stopEngineKeepingDualBt();
+                return;
+            }
+            final String routeKey = "dualbt:" + targetA.key + "|" + targetB.key
+                    + ":" + a2dpDev.getId();
+            if (mRunning && routeKey.equals(mActiveRouteKey)) {
+                return;
+            }
+            stopEngineKeepingDualBt();
+            startEngine(a2dpDev, null, routeKey, true);
+            return;
+        }
+
+        // Case 2: Any two distinct Android audio outputs (e.g. Phone speaker + BT, BT + USB, etc.)
+        setDualBtSecondary("");
+
+        AudioDeviceInfo devA = resolveAudioDevice(targetA);
+        AudioDeviceInfo devB = resolveAudioDevice(targetB);
         if (devA == null || devB == null || devA.getId() == devB.getId()) {
             stopEngine();
             return;
@@ -274,10 +414,25 @@ final class PickedDualSpeaker {
         }
 
         stopEngine();
-        startEngine(devA, devB, routeKey);
+        startEngine(devA, devB, routeKey, false);
     }
 
-    private void startEngine(AudioDeviceInfo devA, AudioDeviceInfo devB, String routeKey) {
+    private AudioDeviceInfo resolveAudioDevice(OutputTarget target) {
+        if (!target.isBtA2dp()) {
+            return target.audioDevice;
+        }
+        if (mBluetoothAdapter != null) {
+            try {
+                mBluetoothAdapter.setActiveDevice(
+                        target.btDevice, BluetoothAdapter.ACTIVE_DEVICE_AUDIO);
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return findActiveA2dpAudioDevice();
+    }
+
+    private void startEngine(AudioDeviceInfo devA, AudioDeviceInfo devB,
+            String routeKey, boolean dualBtMode) {
         try {
             final AudioFormat mixFormat = new AudioFormat.Builder()
                     .setSampleRate(SAMPLE_RATE)
@@ -322,8 +477,8 @@ final class PickedDualSpeaker {
             }
 
             final AudioTrack trackA = createOutputTrack(devA);
-            final AudioTrack trackB = createOutputTrack(devB);
-            if (trackA == null || trackB == null) {
+            final AudioTrack trackB = dualBtMode ? null : createOutputTrack(devB);
+            if (trackA == null || (!dualBtMode && trackB == null)) {
                 if (trackA != null) trackA.release();
                 if (trackB != null) trackB.release();
                 record.release();
@@ -341,14 +496,13 @@ final class PickedDualSpeaker {
             mAudioManager.setParameters("picked_dual_speaker=1");
             setActiveFlag(true);
 
-            final Thread worker = new Thread(() -> runDspLoop(record, trackA, trackB),
+            final Thread worker = new Thread(
+                    () -> runDspLoop(record, trackA, trackB, dualBtMode),
                     "PickedDualSpeakerDsp");
             mWorkerThread = worker;
             worker.start();
 
-            Slog.i(TAG, "started dual speaker: A=" + devA.getProductName() + " (type "
-                    + devA.getType() + "), B=" + devB.getProductName() + " (type "
-                    + devB.getType() + ")");
+            Slog.i(TAG, "started dual speaker (dualBt=" + dualBtMode + "): " + routeKey);
         } catch (RuntimeException e) {
             Slog.e(TAG, "failed to start dual speaker engine", e);
             stopEngine();
@@ -384,6 +538,11 @@ final class PickedDualSpeaker {
     }
 
     private void stopEngine() {
+        setDualBtSecondary("");
+        stopEngineKeepingDualBt();
+    }
+
+    private void stopEngineKeepingDualBt() {
         final boolean wasRunning = mRunning || mPolicy != null;
         mRunning = false;
         mActiveRouteKey = null;
@@ -419,13 +578,14 @@ final class PickedDualSpeaker {
         }
     }
 
-    private void runDspLoop(AudioRecord record, AudioTrack trackA, AudioTrack trackB) {
+    private void runDspLoop(AudioRecord record, AudioTrack trackA, AudioTrack trackB,
+            boolean dualBtMode) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
 
         final int blockShorts = BLOCK_FRAMES * 2;
         final short[] inBuf = new short[blockShorts];
         final short[] outBufA = new short[blockShorts];
-        final short[] outBufB = new short[blockShorts];
+        final short[] outBufB = dualBtMode ? null : new short[blockShorts];
 
         final DualDsp dsp = new DualDsp(SAMPLE_RATE);
         boolean tracksPlaying = false;
@@ -442,7 +602,6 @@ final class PickedDualSpeaker {
                     continue;
                 }
 
-                // Detect silence so output tracks can enter standby when nothing is playing.
                 boolean hasAudio = false;
                 for (int i = 0; i < read; i++) {
                     if (inBuf[i] != 0) {
@@ -458,9 +617,11 @@ final class PickedDualSpeaker {
                     }
                     if (silentBlocks >= SILENCE_STANDBY_BLOCKS) {
                         trackA.pause();
-                        trackB.pause();
                         trackA.flush();
-                        trackB.flush();
+                        if (trackB != null) {
+                            trackB.pause();
+                            trackB.flush();
+                        }
                         dsp.resetState();
                         tracksPlaying = false;
                         continue;
@@ -468,24 +629,28 @@ final class PickedDualSpeaker {
                 } else {
                     silentBlocks = 0;
                     if (!tracksPlaying) {
-                        // Ensure AudioFlinger global effects (AxionFx) are pinned to REMOTE_SUBMIX.
                         mAudioManager.setParameters("picked_dual_speaker=1");
                         trackA.play();
-                        trackB.play();
+                        if (trackB != null) trackB.play();
                         tracksPlaying = true;
                     }
                 }
 
                 final int frames = read / 2;
-                dsp.process(
-                        inBuf, outBufA, outBufB, frames,
-                        mMode, mSwap, mCrossoverHz,
-                        mGainALin, mGainBLin, mDelayMs);
-
-                // Non-blocking writes keep both speakers independent so a hiccup on one
-                // output (e.g. Bluetooth) never stalls the other.
-                trackA.write(outBufA, 0, frames * 2, AudioTrack.WRITE_NON_BLOCKING);
-                trackB.write(outBufB, 0, frames * 2, AudioTrack.WRITE_NON_BLOCKING);
+                if (dualBtMode) {
+                    dsp.processDualBt(
+                            inBuf, outBufA, frames,
+                            mMode, mSwap, mCrossoverHz,
+                            mGainALin, mGainBLin, mDelayMs);
+                    trackA.write(outBufA, 0, frames * 2, AudioTrack.WRITE_NON_BLOCKING);
+                } else {
+                    dsp.process(
+                            inBuf, outBufA, outBufB, frames,
+                            mMode, mSwap, mCrossoverHz,
+                            mGainALin, mGainBLin, mDelayMs);
+                    trackA.write(outBufA, 0, frames * 2, AudioTrack.WRITE_NON_BLOCKING);
+                    trackB.write(outBufB, 0, frames * 2, AudioTrack.WRITE_NON_BLOCKING);
+                }
             }
         } catch (RuntimeException e) {
             Slog.e(TAG, "DSP loop error", e);
@@ -500,11 +665,13 @@ final class PickedDualSpeaker {
             } catch (RuntimeException ignored) {
             }
             trackA.release();
-            try {
-                trackB.stop();
-            } catch (RuntimeException ignored) {
+            if (trackB != null) {
+                try {
+                    trackB.stop();
+                } catch (RuntimeException ignored) {
+                }
+                trackB.release();
             }
-            trackB.release();
         }
     }
 
@@ -587,7 +754,6 @@ final class PickedDualSpeaker {
                 double p2R;
 
                 if (mode == MODE_SUBWOOFER) {
-                    // Mono summed bass to Subwoofer; stereo mid-high to Mid-High speaker.
                     final double mono = 0.5 * (inL + inR);
                     final double sub = mSubLp2.process(mSubLp1.process(mono));
                     p1L = sub;
@@ -595,20 +761,17 @@ final class PickedDualSpeaker {
                     p2L = mMidHpL2.process(mMidHpL1.process(inL));
                     p2R = mMidHpR2.process(mMidHpR1.process(inR));
                 } else {
-                    // Stereo split: Left -> Speaker A (mono-to-stereo), Right -> Speaker B.
                     p1L = inL;
                     p1R = inL;
                     p2L = inR;
                     p2R = inR;
                 }
 
-                // Assign to Speaker A / Speaker B (respecting swap).
                 final float sigAL = (float) (swap ? p2L : p1L);
                 final float sigAR = (float) (swap ? p2R : p1R);
                 final float sigBL = (float) (swap ? p1L : p2L);
                 final float sigBR = (float) (swap ? p1R : p2R);
 
-                // Write into circular delay lines.
                 final int wPos = mWriteIdx * 2;
                 mDelayBufA[wPos] = sigAL;
                 mDelayBufA[wPos + 1] = sigAR;
@@ -629,6 +792,62 @@ final class PickedDualSpeaker {
                 outA[idx + 1] = floatToShort(softClip(dAR));
                 outB[idx] = floatToShort(softClip(dBL));
                 outB[idx + 1] = floatToShort(softClip(dBR));
+
+                mWriteIdx++;
+                if (mWriteIdx >= mDelayCap) mWriteIdx = 0;
+            }
+        }
+
+        /**
+         * Packs Speaker A into the Left channel and Speaker B into the Right channel
+         * of a single stereo buffer for the Bluetooth dual-SBC split encoder.
+         */
+        void processDualBt(short[] in, short[] outPacked, int frames,
+                int mode, boolean swap, int crossoverHz,
+                float gainA, float gainB, int delayMs) {
+            if (mode == MODE_SUBWOOFER) {
+                updateCrossover(crossoverHz);
+            }
+
+            final int delayFramesA = delayMs < 0
+                    ? Math.min(MAX_DELAY_FRAMES, (int) ((-delayMs * mSampleRate) / 1000.0))
+                    : 0;
+            final int delayFramesB = delayMs > 0
+                    ? Math.min(MAX_DELAY_FRAMES, (int) ((delayMs * mSampleRate) / 1000.0))
+                    : 0;
+
+            for (int f = 0; f < frames; f++) {
+                final int idx = f * 2;
+                final double inL = in[idx] * INV_SHORT;
+                final double inR = in[idx + 1] * INV_SHORT;
+
+                double p1;
+                double p2;
+                if (mode == MODE_SUBWOOFER) {
+                    final double mono = 0.5 * (inL + inR);
+                    p1 = mSubLp2.process(mSubLp1.process(mono));
+                    final double hpL = mMidHpL2.process(mMidHpL1.process(inL));
+                    final double hpR = mMidHpR2.process(mMidHpR1.process(inR));
+                    p2 = 0.5 * (hpL + hpR);
+                } else {
+                    p1 = inL;
+                    p2 = inR;
+                }
+
+                final float sigA = (float) (swap ? p2 : p1);
+                final float sigB = (float) (swap ? p1 : p2);
+
+                final int wPos = mWriteIdx * 2;
+                mDelayBufA[wPos] = sigA;
+                mDelayBufB[wPos] = sigB;
+
+                int rIdxA = mWriteIdx - delayFramesA;
+                if (rIdxA < 0) rIdxA += mDelayCap;
+                int rIdxB = mWriteIdx - delayFramesB;
+                if (rIdxB < 0) rIdxB += mDelayCap;
+
+                outPacked[idx] = floatToShort(softClip(mDelayBufA[rIdxA * 2] * gainA));
+                outPacked[idx + 1] = floatToShort(softClip(mDelayBufB[rIdxB * 2] * gainB));
 
                 mWriteIdx++;
                 if (mWriteIdx >= mDelayCap) mWriteIdx = 0;
