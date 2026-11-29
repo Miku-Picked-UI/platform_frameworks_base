@@ -1965,6 +1965,8 @@ public class AudioService extends IAudioService.Stub
         mSystemReady = true;
         // Miku-Picked UI: per-app volume and separate app sound
         new PickedAppAudio(mContext, mPlaybackMonitor).start();
+        // Miku-Picked UI: dual speaker stereo / subwoofer+mid-high routing
+        new PickedDualSpeaker(mContext).start();
         setupPermissionListener();
         scheduleLoadSoundEffects();
         mDeviceBroker.onSystemReady();
