@@ -82,6 +82,7 @@ final class PickedDualSpeaker {
     static final String KEY_DUAL_BT_SECONDARY = "picked_dual_bt_secondary";
     static final String KEY_DUAL_BT_MIRROR = "picked_dual_bt_mirror";
     static final String KEY_BT_DELAYS = "picked_dual_bt_delays";
+    static final String KEY_AXION_HEADROOM = "picked_dual_axion_headroom";
 
     static final String BT_A2DP_PREFIX = "bt_a2dp:";
 
@@ -118,6 +119,7 @@ final class PickedDualSpeaker {
     private volatile int mManualDelayMs = 0;
     private volatile boolean mAutoDelay = false;
     private volatile int mAutoDelayMs = 0;
+    private volatile boolean mAxionHeadroom = false;
     private volatile String mActiveTargetKeyA = "";
     private volatile String mActiveTargetKeyB = "";
     private volatile boolean mDualBtActive = false;
@@ -147,7 +149,8 @@ final class PickedDualSpeaker {
         for (String key : new String[] {
                 KEY_ENABLED, KEY_MODE, KEY_DEV_A, KEY_DEV_B,
                 KEY_SWAP, KEY_CROSSOVER_HZ, KEY_GAIN_A, KEY_GAIN_B,
-                KEY_DELAY_MS, KEY_AUTO_DELAY, KEY_BT_DELAYS}) {
+                KEY_DELAY_MS, KEY_AUTO_DELAY, KEY_BT_DELAYS,
+                KEY_AXION_HEADROOM}) {
             mContext.getContentResolver().registerContentObserver(
                     Settings.System.getUriFor(key), false, observer, UserHandle.USER_ALL);
         }
@@ -375,6 +378,7 @@ final class PickedDualSpeaker {
         mGainBLin = (float) Math.pow(10.0, gainBDb / 20.0);
         mManualDelayMs = getInt(KEY_DELAY_MS, user, 0, -MAX_DELAY_MS, MAX_DELAY_MS);
         mAutoDelay = "1".equals(get(KEY_AUTO_DELAY, user));
+        mAxionHeadroom = "1".equals(get(KEY_AXION_HEADROOM, user));
 
         if (!enabled) {
             stopEngine();
@@ -797,13 +801,13 @@ final class PickedDualSpeaker {
                     dsp.processDualBt(
                             inBuf, outBufA, frames,
                             mMode, mSwap, mCrossoverHz,
-                            mGainALin, mGainBLin, effDelayMs);
+                            mGainALin, mGainBLin, effDelayMs, mAxionHeadroom);
                     writerA.enqueue(outBufA, samples);
                 } else {
                     dsp.process(
                             inBuf, outBufA, outBufB, frames,
                             mMode, mSwap, mCrossoverHz,
-                            mGainALin, mGainBLin, effDelayMs);
+                            mGainALin, mGainBLin, effDelayMs, mAxionHeadroom);
                     writerA.enqueue(outBufA, samples);
                     if (writerB != null) writerB.enqueue(outBufB, samples);
                 }
@@ -954,10 +958,13 @@ final class PickedDualSpeaker {
 
         void process(short[] in, short[] outA, short[] outB, int frames,
                 int mode, boolean swap, int crossoverHz,
-                float gainA, float gainB, int delayMs) {
+                float gainA, float gainB, int delayMs, boolean axionHeadroom) {
             if (mode == MODE_SUBWOOFER) {
                 updateCrossover(crossoverHz);
             }
+            // Restore the -6 dB headroom applied by AxionFx's split-band limiter
+            // so each crossover band plays at exact unity gain without clipping REMOTE_SUBMIX.
+            final double makeup = (mode == MODE_SUBWOOFER && axionHeadroom) ? 2.0 : 1.0;
 
             final int delayFramesA = delayMs < 0
                     ? Math.min(MAX_DELAY_FRAMES, (int) ((-delayMs * mSampleRate) / 1000.0))
@@ -978,11 +985,11 @@ final class PickedDualSpeaker {
 
                 if (mode == MODE_SUBWOOFER) {
                     final double mono = 0.5 * (inL + inR);
-                    final double sub = mSubLp2.process(mSubLp1.process(mono));
+                    final double sub = mSubLp2.process(mSubLp1.process(mono)) * makeup;
                     p1L = sub;
                     p1R = sub;
-                    p2L = mMidHpL2.process(mMidHpL1.process(inL));
-                    p2R = mMidHpR2.process(mMidHpR1.process(inR));
+                    p2L = mMidHpL2.process(mMidHpL1.process(inL)) * makeup;
+                    p2R = mMidHpR2.process(mMidHpR1.process(inR)) * makeup;
                 } else if (mode == MODE_MIRROR) {
                     // Dual Stereo: full stereo (L, R) on both speakers/earbuds.
                     p1L = inL;
@@ -1033,7 +1040,7 @@ final class PickedDualSpeaker {
          */
         void processDualBt(short[] in, short[] outPacked, int frames,
                 int mode, boolean swap, int crossoverHz,
-                float gainA, float gainB, int delayMs) {
+                float gainA, float gainB, int delayMs, boolean axionHeadroom) {
             if (mode == MODE_MIRROR) {
                 // Full stereo pass-through; Bluetooth SBC encoder clones the full-stereo
                 // packet to both connected earbuds/speakers.
@@ -1047,6 +1054,7 @@ final class PickedDualSpeaker {
             if (mode == MODE_SUBWOOFER) {
                 updateCrossover(crossoverHz);
             }
+            final double makeup = (mode == MODE_SUBWOOFER && axionHeadroom) ? 2.0 : 1.0;
 
             final int delayFramesA = delayMs < 0
                     ? Math.min(MAX_DELAY_FRAMES, (int) ((-delayMs * mSampleRate) / 1000.0))
@@ -1064,10 +1072,10 @@ final class PickedDualSpeaker {
                 double p2;
                 if (mode == MODE_SUBWOOFER) {
                     final double mono = 0.5 * (inL + inR);
-                    p1 = mSubLp2.process(mSubLp1.process(mono));
+                    p1 = mSubLp2.process(mSubLp1.process(mono)) * makeup;
                     final double hpL = mMidHpL2.process(mMidHpL1.process(inL));
                     final double hpR = mMidHpR2.process(mMidHpR1.process(inR));
-                    p2 = 0.5 * (hpL + hpR);
+                    p2 = 0.5 * (hpL + hpR) * makeup;
                 } else {
                     p1 = inL;
                     p2 = inR;
