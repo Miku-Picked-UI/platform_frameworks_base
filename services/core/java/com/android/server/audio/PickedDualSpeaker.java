@@ -35,7 +35,9 @@ import android.text.TextUtils;
 import android.util.Slog;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
 
 /**
  * Miku-Picked UI: Dual Speaker audio engine in system_server, next to AudioService.
@@ -547,6 +549,16 @@ final class PickedDualSpeaker {
         mRunning = false;
         mActiveRouteKey = null;
 
+        // Unpin global session 0 effects (AxionFx) BEFORE closing REMOTE_SUBMIX so
+        // AudioFlinger moves AxionFx back to the normal output cleanly without
+        // disconnecting its effect handle (status=-7).
+        if (wasRunning) {
+            try {
+                mAudioManager.setParameters("picked_dual_speaker=0");
+            } catch (RuntimeException ignored) {
+            }
+        }
+
         final Thread worker = mWorkerThread;
         mWorkerThread = null;
         if (worker != null) {
@@ -569,10 +581,6 @@ final class PickedDualSpeaker {
         }
 
         if (wasRunning) {
-            try {
-                mAudioManager.setParameters("picked_dual_speaker=0");
-            } catch (RuntimeException ignored) {
-            }
             setActiveFlag(false);
             Slog.i(TAG, "stopped dual speaker");
         }
@@ -588,6 +596,10 @@ final class PickedDualSpeaker {
         final short[] outBufB = dualBtMode ? null : new short[blockShorts];
 
         final DualDsp dsp = new DualDsp(SAMPLE_RATE);
+        final TrackWriter writerA = new TrackWriter(trackA, "PickedDualWriterA");
+        final TrackWriter writerB = trackB != null
+                ? new TrackWriter(trackB, "PickedDualWriterB")
+                : null;
         boolean tracksPlaying = false;
         int silentBlocks = 0;
 
@@ -616,12 +628,8 @@ final class PickedDualSpeaker {
                         continue;
                     }
                     if (silentBlocks >= SILENCE_STANDBY_BLOCKS) {
-                        trackA.pause();
-                        trackA.flush();
-                        if (trackB != null) {
-                            trackB.pause();
-                            trackB.flush();
-                        }
+                        writerA.pauseAndFlush();
+                        if (writerB != null) writerB.pauseAndFlush();
                         dsp.resetState();
                         tracksPlaying = false;
                         continue;
@@ -630,26 +638,27 @@ final class PickedDualSpeaker {
                     silentBlocks = 0;
                     if (!tracksPlaying) {
                         mAudioManager.setParameters("picked_dual_speaker=1");
-                        trackA.play();
-                        if (trackB != null) trackB.play();
+                        writerA.play();
+                        if (writerB != null) writerB.play();
                         tracksPlaying = true;
                     }
                 }
 
                 final int frames = read / 2;
+                final int samples = frames * 2;
                 if (dualBtMode) {
                     dsp.processDualBt(
                             inBuf, outBufA, frames,
                             mMode, mSwap, mCrossoverHz,
                             mGainALin, mGainBLin, mDelayMs);
-                    trackA.write(outBufA, 0, frames * 2, AudioTrack.WRITE_NON_BLOCKING);
+                    writerA.enqueue(outBufA, samples);
                 } else {
                     dsp.process(
                             inBuf, outBufA, outBufB, frames,
                             mMode, mSwap, mCrossoverHz,
                             mGainALin, mGainBLin, mDelayMs);
-                    trackA.write(outBufA, 0, frames * 2, AudioTrack.WRITE_NON_BLOCKING);
-                    trackB.write(outBufB, 0, frames * 2, AudioTrack.WRITE_NON_BLOCKING);
+                    writerA.enqueue(outBufA, samples);
+                    if (writerB != null) writerB.enqueue(outBufB, samples);
                 }
             }
         } catch (RuntimeException e) {
@@ -660,18 +669,85 @@ final class PickedDualSpeaker {
             } catch (RuntimeException ignored) {
             }
             record.release();
+            writerA.stopAndRelease();
+            if (writerB != null) writerB.stopAndRelease();
+        }
+    }
+
+    /**
+     * Dedicated blocking AudioTrack writer thread so each output writes whole PCM blocks
+     * cleanly without WRITE_NON_BLOCKING partial-write truncation or cross-speaker stalls.
+     */
+    private static final class TrackWriter {
+        private final AudioTrack mTrack;
+        private final ArrayBlockingQueue<short[]> mQueue = new ArrayBlockingQueue<>(10);
+        private volatile boolean mActive = true;
+        private final Thread mThread;
+
+        TrackWriter(AudioTrack track, String name) {
+            mTrack = track;
+            mThread = new Thread(this::loop, name);
+            mThread.start();
+        }
+
+        void play() {
             try {
-                trackA.stop();
+                mTrack.play();
             } catch (RuntimeException ignored) {
             }
-            trackA.release();
-            if (trackB != null) {
-                try {
-                    trackB.stop();
-                } catch (RuntimeException ignored) {
-                }
-                trackB.release();
+        }
+
+        void pauseAndFlush() {
+            mQueue.clear();
+            try {
+                mTrack.pause();
+                mTrack.flush();
+            } catch (RuntimeException ignored) {
             }
+        }
+
+        void enqueue(short[] src, int count) {
+            final short[] copy = Arrays.copyOf(src, count);
+            while (!mQueue.offer(copy)) {
+                mQueue.poll();
+            }
+        }
+
+        private void loop() {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
+            while (mActive) {
+                try {
+                    final short[] block = mQueue.take();
+                    int offset = 0;
+                    while (offset < block.length && mActive) {
+                        final int written = mTrack.write(
+                                block, offset, block.length - offset, AudioTrack.WRITE_BLOCKING);
+                        if (written <= 0) break;
+                        offset += written;
+                    }
+                } catch (InterruptedException e) {
+                    if (!mActive) break;
+                } catch (RuntimeException e) {
+                    Slog.w(TAG, "TrackWriter error", e);
+                    break;
+                }
+            }
+        }
+
+        void stopAndRelease() {
+            mActive = false;
+            mQueue.clear();
+            mThread.interrupt();
+            try {
+                mThread.join(500);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            try {
+                mTrack.stop();
+            } catch (RuntimeException ignored) {
+            }
+            mTrack.release();
         }
     }
 
