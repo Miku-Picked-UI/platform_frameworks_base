@@ -80,12 +80,14 @@ final class PickedDualSpeaker {
     static final String KEY_AUTO_DELAY = "picked_dual_speaker_auto_delay";
     static final String KEY_AUTO_DELAY_MS = "picked_dual_speaker_auto_delay_ms";
     static final String KEY_DUAL_BT_SECONDARY = "picked_dual_bt_secondary";
+    static final String KEY_DUAL_BT_MIRROR = "picked_dual_bt_mirror";
     static final String KEY_BT_DELAYS = "picked_dual_bt_delays";
 
     static final String BT_A2DP_PREFIX = "bt_a2dp:";
 
     static final int MODE_STEREO = 0;
     static final int MODE_SUBWOOFER = 1;
+    static final int MODE_MIRROR = 2;
 
     private static final int SAMPLE_RATE = 48000;
     private static final int BLOCK_FRAMES = 480; // 10 ms at 48 kHz
@@ -256,6 +258,19 @@ final class PickedDualSpeaker {
         }
     }
 
+    private void setDualBtMirror(boolean mirror) {
+        try {
+            final String val = mirror ? "1" : "0";
+            final String cur = Settings.System.getString(
+                    mContext.getContentResolver(), KEY_DUAL_BT_MIRROR);
+            if (!val.equals(cur != null ? cur : "0")) {
+                Settings.System.putString(
+                        mContext.getContentResolver(), KEY_DUAL_BT_MIRROR, val);
+            }
+        } catch (RuntimeException ignored) {
+        }
+    }
+
     private static final class OutputTarget {
         final String key;
         final AudioDeviceInfo audioDevice;
@@ -351,7 +366,7 @@ final class PickedDualSpeaker {
         final boolean enabled = "1".equals(get(KEY_ENABLED, user));
 
         // Update live DSP parameters first (takes effect immediately without restart).
-        mMode = getInt(KEY_MODE, user, MODE_STEREO, MODE_STEREO, MODE_SUBWOOFER);
+        mMode = getInt(KEY_MODE, user, MODE_STEREO, MODE_STEREO, MODE_MIRROR);
         mSwap = "1".equals(get(KEY_SWAP, user));
         mCrossoverHz = getInt(KEY_CROSSOVER_HZ, user, 100, 60, 250);
         final int gainADb = getInt(KEY_GAIN_A, user, 0, -18, 6);
@@ -411,6 +426,7 @@ final class PickedDualSpeaker {
                 }
             }
             setDualBtSecondary(targetB.btDevice.getAddress());
+            setDualBtMirror(mMode == MODE_MIRROR);
 
             final AudioDeviceInfo a2dpDev = findActiveA2dpAudioDevice();
             if (a2dpDev == null) {
@@ -665,6 +681,7 @@ final class PickedDualSpeaker {
 
     private void stopEngine() {
         setDualBtSecondary("");
+        setDualBtMirror(false);
         stopEngineKeepingDualBt();
     }
 
@@ -966,6 +983,12 @@ final class PickedDualSpeaker {
                     p1R = sub;
                     p2L = mMidHpL2.process(mMidHpL1.process(inL));
                     p2R = mMidHpR2.process(mMidHpR1.process(inR));
+                } else if (mode == MODE_MIRROR) {
+                    // Dual Stereo: full stereo (L, R) on both speakers/earbuds.
+                    p1L = inL;
+                    p1R = inR;
+                    p2L = inL;
+                    p2R = inR;
                 } else {
                     p1L = inL;
                     p1R = inL;
@@ -1011,6 +1034,16 @@ final class PickedDualSpeaker {
         void processDualBt(short[] in, short[] outPacked, int frames,
                 int mode, boolean swap, int crossoverHz,
                 float gainA, float gainB, int delayMs) {
+            if (mode == MODE_MIRROR) {
+                // Full stereo pass-through; Bluetooth SBC encoder clones the full-stereo
+                // packet to both connected earbuds/speakers.
+                for (int f = 0; f < frames; f++) {
+                    final int idx = f * 2;
+                    outPacked[idx] = floatToShort(softClip(in[idx] * INV_SHORT * gainA));
+                    outPacked[idx + 1] = floatToShort(softClip(in[idx + 1] * INV_SHORT * gainA));
+                }
+                return;
+            }
             if (mode == MODE_SUBWOOFER) {
                 updateCrossover(crossoverHz);
             }
