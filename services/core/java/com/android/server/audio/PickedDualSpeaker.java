@@ -36,7 +36,10 @@ import android.util.Slog;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 
 /**
@@ -73,7 +76,10 @@ final class PickedDualSpeaker {
     static final String KEY_GAIN_A = "picked_dual_speaker_gain_a";
     static final String KEY_GAIN_B = "picked_dual_speaker_gain_b";
     static final String KEY_DELAY_MS = "picked_dual_speaker_delay_ms";
+    static final String KEY_AUTO_DELAY = "picked_dual_speaker_auto_delay";
+    static final String KEY_AUTO_DELAY_MS = "picked_dual_speaker_auto_delay_ms";
     static final String KEY_DUAL_BT_SECONDARY = "picked_dual_bt_secondary";
+    static final String KEY_BT_DELAYS = "picked_dual_bt_delays";
 
     static final String BT_A2DP_PREFIX = "bt_a2dp:";
 
@@ -105,7 +111,14 @@ final class PickedDualSpeaker {
     private volatile int mCrossoverHz = 100;
     private volatile float mGainALin = 1.0f;
     private volatile float mGainBLin = 1.0f;
-    private volatile int mDelayMs = 0;
+    private volatile int mManualDelayMs = 0;
+    private volatile boolean mAutoDelay = false;
+    private volatile int mAutoDelayMs = 0;
+    private volatile String mActiveTargetKeyA = "";
+    private volatile String mActiveTargetKeyB = "";
+    private volatile boolean mDualBtActive = false;
+    private volatile AudioTrack mTrackA;
+    private volatile AudioTrack mTrackB;
 
     PickedDualSpeaker(Context context) {
         mContext = context;
@@ -126,7 +139,8 @@ final class PickedDualSpeaker {
         };
         for (String key : new String[] {
                 KEY_ENABLED, KEY_MODE, KEY_DEV_A, KEY_DEV_B,
-                KEY_SWAP, KEY_CROSSOVER_HZ, KEY_GAIN_A, KEY_GAIN_B, KEY_DELAY_MS}) {
+                KEY_SWAP, KEY_CROSSOVER_HZ, KEY_GAIN_A, KEY_GAIN_B,
+                KEY_DELAY_MS, KEY_AUTO_DELAY, KEY_BT_DELAYS}) {
             mContext.getContentResolver().registerContentObserver(
                     Settings.System.getUriFor(key), false, observer, UserHandle.USER_ALL);
         }
@@ -331,7 +345,8 @@ final class PickedDualSpeaker {
         final int gainBDb = getInt(KEY_GAIN_B, user, 0, -18, 6);
         mGainALin = (float) Math.pow(10.0, gainADb / 20.0);
         mGainBLin = (float) Math.pow(10.0, gainBDb / 20.0);
-        mDelayMs = getInt(KEY_DELAY_MS, user, 0, -MAX_DELAY_MS, MAX_DELAY_MS);
+        mManualDelayMs = getInt(KEY_DELAY_MS, user, 0, -MAX_DELAY_MS, MAX_DELAY_MS);
+        mAutoDelay = "1".equals(get(KEY_AUTO_DELAY, user));
 
         if (!enabled) {
             stopEngine();
@@ -392,11 +407,16 @@ final class PickedDualSpeaker {
             }
             final String routeKey = "dualbt:" + targetA.key + "|" + targetB.key
                     + ":" + a2dpDev.getId();
+            mActiveTargetKeyA = targetA.key;
+            mActiveTargetKeyB = targetB.key;
+            mDualBtActive = true;
             if (mRunning && routeKey.equals(mActiveRouteKey)) {
+                recomputeAutoDelay();
                 return;
             }
             stopEngineKeepingDualBt();
             startEngine(a2dpDev, null, routeKey, true);
+            recomputeAutoDelay();
             return;
         }
 
@@ -411,12 +431,81 @@ final class PickedDualSpeaker {
         }
 
         final String routeKey = devA.getId() + "|" + devB.getId();
+        mActiveTargetKeyA = targetA.key;
+        mActiveTargetKeyB = targetB.key;
+        mDualBtActive = false;
         if (mRunning && routeKey.equals(mActiveRouteKey)) {
+            recomputeAutoDelay();
             return;
         }
 
         stopEngine();
         startEngine(devA, devB, routeKey, false);
+        recomputeAutoDelay();
+    }
+
+    private Map<String, Integer> parseBtDelays() {
+        final Map<String, Integer> map = new HashMap<>();
+        String raw = null;
+        try {
+            raw = Settings.System.getString(mContext.getContentResolver(), KEY_BT_DELAYS);
+        } catch (RuntimeException ignored) {
+        }
+        if (TextUtils.isEmpty(raw)) return map;
+        for (String entry : raw.split(";")) {
+            final String[] kv = entry.split("=");
+            if (kv.length != 2) continue;
+            try {
+                final int ms = Integer.parseInt(kv[1].trim());
+                if (ms > 0) map.put(kv[0].trim().toUpperCase(Locale.ROOT), ms);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return map;
+    }
+
+    private static int btDelayForKey(Map<String, Integer> btDelays, String key) {
+        if (key == null || !key.startsWith(BT_A2DP_PREFIX)) return 0;
+        final String mac = key.substring(BT_A2DP_PREFIX.length()).toUpperCase(Locale.ROOT);
+        final Integer ms = btDelays.get(mac);
+        return ms != null ? ms : 0;
+    }
+
+    private static int effectiveLatencyMs(String key, AudioTrack track,
+            Map<String, Integer> btDelays) {
+        int trackMs = 0;
+        if (track != null) {
+            try {
+                trackMs = Math.max(0, track.getLatency());
+            } catch (RuntimeException ignored) {
+            }
+        }
+        final int btMs = btDelayForKey(btDelays, key);
+        if (btMs > 0) {
+            return Math.max(trackMs, btMs);
+        }
+        return trackMs;
+    }
+
+    private void recomputeAutoDelay() {
+        final Map<String, Integer> btDelays = parseBtDelays();
+        final int diff;
+        if (mDualBtActive) {
+            final int dA = btDelayForKey(btDelays, mActiveTargetKeyA);
+            final int dB = btDelayForKey(btDelays, mActiveTargetKeyB);
+            diff = dA - dB;
+        } else {
+            final int latA = effectiveLatencyMs(mActiveTargetKeyA, mTrackA, btDelays);
+            final int latB = effectiveLatencyMs(mActiveTargetKeyB, mTrackB, btDelays);
+            diff = latA - latB;
+        }
+        final int clamped = Math.max(-MAX_DELAY_MS, Math.min(MAX_DELAY_MS, diff));
+        mAutoDelayMs = clamped;
+        try {
+            Settings.System.putIntForUser(mContext.getContentResolver(),
+                    KEY_AUTO_DELAY_MS, clamped, ActivityManager.getCurrentUser());
+        } catch (RuntimeException ignored) {
+        }
     }
 
     private AudioDeviceInfo resolveAudioDevice(OutputTarget target) {
@@ -491,6 +580,8 @@ final class PickedDualSpeaker {
             mPolicy = policy;
             mMix = mix;
             mActiveRouteKey = routeKey;
+            mTrackA = trackA;
+            mTrackB = trackB;
             mRunning = true;
 
             record.startRecording();
@@ -548,6 +639,8 @@ final class PickedDualSpeaker {
         final boolean wasRunning = mRunning || mPolicy != null;
         mRunning = false;
         mActiveRouteKey = null;
+        mTrackA = null;
+        mTrackB = null;
 
         // Unpin global session 0 effects (AxionFx) BEFORE closing REMOTE_SUBMIX so
         // AudioFlinger moves AxionFx back to the normal output cleanly without
@@ -646,17 +739,19 @@ final class PickedDualSpeaker {
 
                 final int frames = read / 2;
                 final int samples = frames * 2;
+                final int effDelayMs = Math.max(-MAX_DELAY_MS, Math.min(MAX_DELAY_MS,
+                        (mAutoDelay ? mAutoDelayMs : 0) + mManualDelayMs));
                 if (dualBtMode) {
                     dsp.processDualBt(
                             inBuf, outBufA, frames,
                             mMode, mSwap, mCrossoverHz,
-                            mGainALin, mGainBLin, mDelayMs);
+                            mGainALin, mGainBLin, effDelayMs);
                     writerA.enqueue(outBufA, samples);
                 } else {
                     dsp.process(
                             inBuf, outBufA, outBufB, frames,
                             mMode, mSwap, mCrossoverHz,
-                            mGainALin, mGainBLin, mDelayMs);
+                            mGainALin, mGainBLin, effDelayMs);
                     writerA.enqueue(outBufA, samples);
                     if (writerB != null) writerB.enqueue(outBufB, samples);
                 }
