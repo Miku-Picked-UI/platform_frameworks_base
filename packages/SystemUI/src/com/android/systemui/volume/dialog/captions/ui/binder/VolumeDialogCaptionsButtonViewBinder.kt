@@ -94,18 +94,22 @@ constructor(
                         )
                     )
 
-                    val transition = background as TransitionDrawable
-                    transition.isCrossFadeEnabled = true
-                    if (index == 0) {
-                        if (isEnabled) {
-                            transition.startTransition(0)
+                    val transition = background as? TransitionDrawable
+                    if (transition != null) {
+                        transition.isCrossFadeEnabled = true
+                        if (index == 0) {
+                            if (isEnabled) {
+                                transition.startTransition(0)
+                            }
+                        } else {
+                            if (isEnabled) {
+                                transition.startTransition(DURATION_MILLIS)
+                            } else {
+                                transition.reverseTransition(DURATION_MILLIS)
+                            }
                         }
                     } else {
-                        if (isEnabled) {
-                            transition.startTransition(DURATION_MILLIS)
-                        } else {
-                            transition.reverseTransition(DURATION_MILLIS)
-                        }
+                        isSelected = isEnabled
                     }
 
                     setCaptionsEnabled(isEnabled)
