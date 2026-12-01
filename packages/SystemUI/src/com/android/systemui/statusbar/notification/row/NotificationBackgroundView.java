@@ -261,10 +261,7 @@ public class NotificationBackgroundView extends View implements Dumpable,
     }
 
     private void drawGlassBehind(Canvas canvas, Rect bounds) {
-        // Only on the lockscreen, as PenguinOS does: in the shade the backdrop already blurs,
-        // and a blur region per card that moves with every scroll frame made the shade stutter.
-        if (!glassOn() || bounds == null || bounds.isEmpty() || mDrawableAlpha == 0
-                || !onKeyguard()) {
+        if (!glassOn() || bounds == null || bounds.isEmpty() || mDrawableAlpha == 0) {
             if (mGlassBlur != null) mGlassBlur.setVisible(false, false);
             return;
         }
