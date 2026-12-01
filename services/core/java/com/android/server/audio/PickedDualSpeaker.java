@@ -1102,10 +1102,10 @@ final class PickedDualSpeaker {
         }
 
         private static double softClip(double x) {
-            if (x > 0.95) {
-                return 0.95 + 0.05 * Math.tanh((x - 0.95) / 0.05);
-            } else if (x < -0.95) {
-                return -0.95 - 0.05 * Math.tanh((-x - 0.95) / 0.05);
+            if (x > 0.88) {
+                return 0.88 + 0.11 * Math.tanh((x - 0.88) / 0.11);
+            } else if (x < -0.88) {
+                return -0.88 - 0.11 * Math.tanh((-x - 0.88) / 0.11);
             }
             return x;
         }
