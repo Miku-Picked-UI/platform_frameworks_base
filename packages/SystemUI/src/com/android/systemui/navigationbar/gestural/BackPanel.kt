@@ -33,6 +33,52 @@ private const val DEBUG = false
 private const val GLASS_BLUR_RADIUS = 16
 private const val GLASS_TINT = 0x1FFFFFFF
 
+// QWEA0/Liquid-Glass-Android two-lobe normal-lit specular rim + facing glow for the back ball.
+private const val BACK_GLASS_RIM_AGSL =
+    """
+    uniform float2 uOrigin;
+    uniform float2 uSize;
+    uniform float4 uRadii;
+    uniform float uBevel;
+    uniform float uRimBandMax;
+    uniform float2 uLight;
+
+    float sdRoundedBox4(float2 p, float2 b, float4 r) {
+        float rx = (p.x > 0.0) ? ((p.y > 0.0) ? r.z : r.y) : ((p.y > 0.0) ? r.w : r.x);
+        float2 q = abs(p) - b + rx;
+        return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - rx;
+    }
+
+    half4 main(float2 coord) {
+        float2 halfSize = uSize * 0.5;
+        float2 p = coord - (uOrigin + halfSize);
+        float d = sdRoundedBox4(p, halfSize, uRadii);
+        float cov = clamp(0.5 - d / 1.5, 0.0, 1.0);
+        if (cov <= 0.004) return half4(0.0);
+
+        float2 n = float2(
+            sdRoundedBox4(p + float2(1.0, 0.0), halfSize, uRadii) -
+                sdRoundedBox4(p - float2(1.0, 0.0), halfSize, uRadii),
+            sdRoundedBox4(p + float2(0.0, 1.0), halfSize, uRadii) -
+                sdRoundedBox4(p - float2(0.0, 1.0), halfSize, uRadii));
+        float nLen = length(n);
+        n = (nLen > 0.0001) ? (n / nLen) : float2(0.0, -1.0);
+
+        float facing = dot(n, -uLight);
+        float lobeF = facing > 0.0 ? pow(facing, 4.5) : 0.0;
+        float lobeB = facing < 0.0 ? pow(-facing, 4.5) : 0.0;
+
+        float bandW = clamp(uBevel * 0.3, 2.0, uRimBandMax);
+        float glowIn = clamp((-d - 1.0) / 2.0, 0.0, 1.0);
+        float gBase = clamp(1.0 - (-d - 3.0) / bandW, 0.0, 1.0);
+        float glow = glowIn * (gBase > 0.0 ? pow(gBase, 1.5) : 0.0) * cov;
+        float hair = clamp(1.0 - abs(d + 1.0) / 2.0, 0.0, 1.0) * cov;
+
+        float a = clamp((hair * (0.18 + 0.72 * (lobeF + lobeB)) + glow * 0.14 * lobeF), 0.0, 1.0);
+        return half4(a, a, a, a);
+    }
+    """
+
 // Water back arrow (tuned in BackWaterSim, .picked-tools/backwater): the panel moves like a liquid
 // drop, in the drop's shape modes, driven by how it moves. It bounces when it pops out and jiggles
 // when the finger moves up and down. It is drawn as a Liquid Glass slab: a rounded rect (the only
@@ -793,6 +839,9 @@ class BackPanel(context: Context, private val latencyTracker: LatencyTracker) : 
     private var glassBlur: BackgroundBlurDrawable? = null
     private val glassRadii = FloatArray(8)
     private val glassTintPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var glassRimShader: android.graphics.RuntimeShader? = null
+    private val glassRimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var glassRimBroken = false
 
     private fun drawGlassBehind(canvas: Canvas, rect: RectF, edgeCorner: Float, farCorner: Float) {
         val blur =
@@ -823,11 +872,45 @@ class BackPanel(context: Context, private val latencyTracker: LatencyTracker) : 
     private fun drawGlassRim(canvas: Canvas, rect: RectF, edgeCorner: Float, farCorner: Float) {
         // The ColorOS style is frosted glass without the iOS-like lit rim.
         if (LiquidGlass.cosStyle(context).value) return
+        val w = rect.width()
+        val h = rect.height()
+        if (w <= 1f || h <= 1f) return
+        val alpha = backgroundAlpha.pos
+        if (alpha <= 0.01f) return
+        if (!glassRimBroken && canvas.isHardwareAccelerated) {
+            val shader =
+                glassRimShader
+                    ?: try {
+                        android.graphics.RuntimeShader(BACK_GLASS_RIM_AGSL).also {
+                            glassRimShader = it
+                            glassRimPaint.shader = it
+                        }
+                    } catch (_: Throwable) {
+                        glassRimBroken = true
+                        null
+                    }
+            if (shader != null) {
+                val minDim = minOf(w, h)
+                val bevel = maxOf(minOf(48f, minDim * 0.35f), 2f)
+                val rimBandMax = maxOf(minOf(6f, minDim * 0.08f), 2f)
+                val maxR = minDim * 0.5f
+                val rEdge = edgeCorner.coerceIn(0f, maxR)
+                val rFar = farCorner.coerceIn(0f, maxR)
+                shader.setFloatUniform("uOrigin", rect.left, rect.top)
+                shader.setFloatUniform("uSize", w, h)
+                shader.setFloatUniform("uRadii", rEdge, rFar, rFar, rEdge)
+                shader.setFloatUniform("uBevel", bevel)
+                shader.setFloatUniform("uRimBandMax", rimBandMax)
+                shader.setFloatUniform("uLight", if (isLeftPanel) 0.866f else -0.866f, 0.5f)
+                glassRimPaint.alpha = (255 * alpha).toInt().coerceIn(0, 255)
+                canvas.drawRect(rect, glassRimPaint)
+                return
+            }
+        }
         glassRadii[0] = edgeCorner; glassRadii[1] = edgeCorner // top left (edge side)
         glassRadii[2] = farCorner; glassRadii[3] = farCorner // top right
         glassRadii[4] = farCorner; glassRadii[5] = farCorner // bottom right
         glassRadii[6] = edgeCorner; glassRadii[7] = edgeCorner // bottom left
-        val alpha = backgroundAlpha.pos
         if (alpha < 1f) {
             canvas.saveLayerAlpha(rect, (255 * alpha).toInt().coerceIn(0, 255))
         }
