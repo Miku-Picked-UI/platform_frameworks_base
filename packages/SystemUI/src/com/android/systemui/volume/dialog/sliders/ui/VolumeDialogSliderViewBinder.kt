@@ -23,6 +23,7 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +33,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
@@ -43,6 +46,8 @@ import com.android.systemui.common.ui.compose.Icon
 import com.android.systemui.haptics.slider.SliderHapticFeedbackFilter
 import com.android.systemui.haptics.slider.compose.ui.SliderHapticsViewModel
 import com.android.systemui.penguin.VolumePanelLook
+import com.android.systemui.qs.shared.style.clearLiquidGlass
+import com.android.systemui.qs.shared.style.liquidGlassEnabled
 import com.android.systemui.res.R
 import com.android.systemui.volume.dialog.domain.interactor.DesktopAudioTileDetailsFeatureInteractor
 import com.android.systemui.volume.dialog.domain.interactor.VolumeDialogExpansionInteractor
@@ -122,13 +127,25 @@ private fun VolumeDialogSlider(
     isVolumeDialogVertical: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val useClearGlass = liquidGlassEnabled()
     val colors =
-        SliderDefaults.colors(
-            activeTickColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            disabledActiveTickColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            disabledInactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-        )
+        if (useClearGlass) {
+            SliderDefaults.colors(
+                activeTrackColor = Color(0xCCFFFFFF),
+                activeTickColor = Color(0xCCFFFFFF),
+                inactiveTrackColor = Color(0x18FFFFFF),
+                disabledActiveTrackColor = Color(0x80FFFFFF),
+                disabledActiveTickColor = Color(0x80FFFFFF),
+                disabledInactiveTrackColor = Color(0x18FFFFFF),
+            )
+        } else {
+            SliderDefaults.colors(
+                activeTickColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                disabledActiveTickColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                disabledInactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            )
+        }
     val collectedSliderStateModel by viewModel.state.collectAsStateWithLifecycle(null)
     val sliderStateModel = collectedSliderStateModel ?: return
     val interactionSource = remember { MutableInteractionSource() }
@@ -178,11 +195,18 @@ private fun VolumeDialogSlider(
         },
         stepDistance = 1f,
         track = { sliderState ->
+            val trackShape = RoundedCornerShape(12.dp)
             SliderTrack(
                 sliderState,
                 colors = colors,
                 isEnabled = !sliderStateModel.isDisabled,
                 isVertical = isVolumeDialogVertical,
+                modifier =
+                    if (useClearGlass) {
+                        Modifier.clip(trackShape).clearLiquidGlass(trackShape)
+                    } else {
+                        Modifier
+                    },
                 activeTrackEndIcon = { iconsState ->
                     SliderIcon(
                         icon = {

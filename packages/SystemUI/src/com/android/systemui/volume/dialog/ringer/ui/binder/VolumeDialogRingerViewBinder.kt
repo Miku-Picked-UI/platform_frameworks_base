@@ -18,6 +18,11 @@ package com.android.systemui.volume.dialog.ringer.ui.binder
 
 import android.animation.ArgbEvaluator
 import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.DrawableWrapper
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.view.LayoutInflater
@@ -27,12 +32,15 @@ import androidx.annotation.LayoutRes
 import androidx.compose.ui.util.fastForEachIndexed
 import androidx.constraintlayout.motion.widget.MotionLayout
 import androidx.constraintlayout.motion.widget.MotionScene
+import androidx.core.view.doOnAttach
 import androidx.dynamicanimation.animation.FloatValueHolder
 import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.dynamicanimation.animation.SpringForce
 import com.android.app.tracing.coroutines.launchInTraced
 import com.android.app.tracing.coroutines.launchTraced
 import com.android.internal.R as internalR
+import com.android.internal.graphics.drawable.BackgroundBlurDrawable
+import com.android.systemui.qs.shared.style.LiquidGlass
 import com.android.systemui.res.R
 import com.android.systemui.volume.dialog.dagger.scope.VolumeDialogScope
 import com.android.systemui.volume.dialog.domain.interactor.VolumeDialogExpansionInteractor
@@ -94,12 +102,15 @@ constructor(
         val ringerBackgroundView = view.requireViewById<View>(R.id.ringer_buttons_background)
         val drawerContainer = view.requireViewById<MotionLayout>(R.id.volume_ringer_drawer)
 
+        val clearGlassRinger = lookColors?.hideCard == true && LiquidGlass.isEnabled(view.context)
         val unselectedButtonUiModel =
             RingerButtonUiModel.getUnselectedButton(view.context).let { model ->
                 lookColors?.let {
                     model.copy(
                         tintColor = view.context.getColor(it.icon),
-                        backgroundColor = view.context.getColor(it.background),
+                        backgroundColor =
+                            if (clearGlassRinger) CLEAR_GLASS_RINGER_UNSELECTED
+                            else view.context.getColor(it.background),
                     )
                 } ?: model
             }
@@ -108,7 +119,9 @@ constructor(
                 lookColors?.let {
                     model.copy(
                         tintColor = view.context.getColor(it.selectedIcon),
-                        backgroundColor = view.context.getColor(it.selectedBackground),
+                        backgroundColor =
+                            if (clearGlassRinger) CLEAR_GLASS_RINGER_SELECTED
+                            else view.context.getColor(it.selectedBackground),
                     )
                 } ?: model
             }
@@ -386,12 +399,14 @@ constructor(
             setBackgroundResource(R.drawable.volume_drawer_selection_bg)
             setColorFilter(context.getColor(internalR.color.materialColorOnPrimary))
             background = background.mutate()
-            lookColors?.let { applyLookColors(it.selectedBackground, it.selectedIcon) }
+            lookColors?.let { applyLookColors(it.selectedBackground, it.selectedIcon, selected = true, visible = isOpen || isSelected) }
         } else if (!isAnimated) {
             setBackgroundResource(R.drawable.volume_ringer_item_bg)
             setColorFilter(context.getColor(internalR.color.materialColorOnSurface))
             background = background.mutate()
-            lookColors?.let { applyLookColors(it.background, it.icon) }
+            lookColors?.let { applyLookColors(it.background, it.icon, selected = false, visible = isOpen || isSelected) }
+        } else if (lookColors?.hideCard == true) {
+            background?.setVisible(isOpen || isSelected, false)
         }
         setOnClickListener {
             viewModel.onRingerButtonClicked(buttonViewModel.ringerMode, isSelected)
@@ -478,8 +493,37 @@ constructor(
         background.invalidateSelf()
     }
 
-    private fun ImageButton.applyLookColors(background: Int, icon: Int) {
-        backgroundShape().setColor(context.getColor(background))
+    private fun ImageButton.applyLookColors(
+        background: Int,
+        icon: Int,
+        selected: Boolean = false,
+        visible: Boolean = true,
+    ) {
+        val clearGlass = lookColors?.hideCard == true && LiquidGlass.isEnabled(context)
+        val fillColor =
+            if (clearGlass) {
+                if (selected) CLEAR_GLASS_RINGER_SELECTED else CLEAR_GLASS_RINGER_UNSELECTED
+            } else {
+                context.getColor(background)
+            }
+        backgroundShape().setColor(fillColor)
+        if (clearGlass && this.background !is ClearGlassRingerDrawable) {
+            val inner = this.background
+            val density = resources.displayMetrics.density
+            doOnAttach { attached ->
+                if (attached.background === inner) {
+                    val blur =
+                        attached.viewRootImpl?.createBackgroundBlurDrawable()?.apply {
+                            setBlurRadius(CLEAR_GLASS_RINGER_BLUR)
+                            setColor(0)
+                            setVisible(visible, false)
+                        }
+                    attached.background = ClearGlassRingerDrawable(inner, blur, density)
+                }
+            }
+        } else if (clearGlass) {
+            this.background?.setVisible(visible, false)
+        }
         this.background.invalidateSelf()
         setColorFilter(context.getColor(icon))
     }
@@ -491,5 +535,58 @@ constructor(
     }
 }
 
-private fun ImageButton.backgroundShape(): GradientDrawable =
-    (background as InsetDrawable).drawable as GradientDrawable
+private const val CLEAR_GLASS_RINGER_BLUR = 16
+private const val CLEAR_GLASS_RINGER_UNSELECTED = 0x1CFFFFFF
+private const val CLEAR_GLASS_RINGER_SELECTED = 0xCCFFFFFF.toInt()
+
+private class ClearGlassRingerDrawable(
+    inner: Drawable,
+    private val blur: BackgroundBlurDrawable?,
+    private val density: Float,
+) : DrawableWrapper(inner) {
+    private val rect = RectF()
+    private val radii = FloatArray(8)
+
+    override fun onBoundsChange(bounds: Rect) {
+        super.onBoundsChange(bounds)
+        syncBlurBounds()
+    }
+
+    private fun syncBlurBounds() {
+        val inner = drawable
+        val shape = (inner as? InsetDrawable)?.drawable as? GradientDrawable
+        val b = shape?.bounds?.takeIf { !it.isEmpty } ?: bounds
+        rect.set(b)
+        val r = shape?.cornerRadius?.takeIf { it > 0f } ?: (minOf(b.width(), b.height()) / 2f)
+        radii.fill(r)
+        blur?.setBounds(b)
+        blur?.setCornerRadius(r)
+    }
+
+    override fun draw(canvas: Canvas) {
+        syncBlurBounds()
+        if (rect.width() >= 1f && rect.height() >= 1f) {
+            blur?.draw(canvas)
+        }
+        super.draw(canvas)
+        if (rect.width() >= 1f && rect.height() >= 1f) {
+            LiquidGlass.drawRim(canvas, rect, radii, density)
+        }
+    }
+
+    override fun setVisible(visible: Boolean, restart: Boolean): Boolean {
+        blur?.setVisible(visible, restart)
+        return super.setVisible(visible, restart)
+    }
+
+    override fun setAlpha(alpha: Int) {
+        blur?.setAlpha(alpha)
+        super.setAlpha(alpha)
+    }
+}
+
+private fun ImageButton.backgroundShape(): GradientDrawable {
+    val bg = background
+    val inner = if (bg is ClearGlassRingerDrawable) bg.drawable else bg
+    return (inner as InsetDrawable).drawable as GradientDrawable
+}

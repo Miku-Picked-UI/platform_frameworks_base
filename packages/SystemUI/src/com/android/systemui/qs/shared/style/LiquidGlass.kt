@@ -950,6 +950,15 @@ fun Modifier.glassRim(shape: Shape, strength: Float = 1f): Modifier =
     }
 
 @Composable
+fun Modifier.clearLiquidGlass(
+    shape: Shape,
+    blurRadiusPx: Int = 16,
+    rimStrength: Float = 1f,
+): Modifier =
+    if (!liquidGlassEnabled()) this
+    else glassBlurRegion(shape, blurRadiusPx = blurRadiusPx).liquidGlassRim(shape, rimStrength)
+
+@Composable
 fun liquidGlassCosStyle(): Boolean {
     val context = LocalContext.current
     return remember(context) { LiquidGlass.cosStyle(context) }.value
@@ -962,14 +971,15 @@ val LocalGlassBlurAlpha = compositionLocalOf<() -> Float> { { 1f } }
 val LocalGlassClipBottom = compositionLocalOf<() -> Float> { { Float.POSITIVE_INFINITY } }
 
 @Composable
-fun Modifier.glassBlurRegion(shape: Shape, material: Int = 0): Modifier {
+fun Modifier.glassBlurRegion(shape: Shape, material: Int = 0, blurRadiusPx: Int = -1): Modifier {
     val view = LocalView.current
     val drawable = remember(view) { arrayOfNulls<BackgroundBlurDrawable>(1) }
     LiquidGlassTune.generation.value
     val cosShade = false
     val panelBlur = LiquidGlassTune.f("cos_panel_blur", 62.0f)
     val radius =
-        if (material >= 5) panelBlur.toInt()
+        if (blurRadiusPx > 0) blurRadiusPx
+        else if (material >= 5) panelBlur.toInt()
         else if (material != 0) LiquidGlassTune.f("cos_blur", 62.0f).toInt()
         // Over the COS shade glass, tiles at the panel's radius reuse its blur pass in
         // SurfaceFlinger instead of blurring the screen a second time.
@@ -1069,14 +1079,15 @@ fun Modifier.glassBlurRegion(shape: Shape, material: Int = 0): Modifier {
                 // Miku-Picked UI: the shade's own radius while it blurs, so SurfaceFlinger reuses
                 // that blur pass instead of blurring the screen again for every glass tile.
                 val regionRadius =
-                    if (material == 0) com.android.systemui.statusbar.ShadeBlur.glassRegionRadius(radius)
+                    if (blurRadiusPx > 0) radius
+                    else if (material == 0) com.android.systemui.statusbar.ShadeBlur.glassRegionRadius(radius)
                     else radius
                 if (regionRadius <= 0) {
                     blur.setVisible(false, false)
                     return@onDrawBehind
                 }
                 blur.setBlurRadius(regionRadius)
-                blur.setCornerRadius(minOf(corner, shown.height / 2f))
+                blur.setCornerRadius(minOf(corner, shown.width / 2f, shown.height / 2f))
                 blur.setAlpha((alpha * 255).toInt())
                 blur.setBounds(
                     shown.left.toInt(),

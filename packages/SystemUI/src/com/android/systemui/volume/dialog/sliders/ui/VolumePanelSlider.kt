@@ -76,6 +76,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import com.android.systemui.qs.composefragment.cosGlass
+import com.android.systemui.qs.shared.style.clearLiquidGlass
+import com.android.systemui.qs.shared.style.liquidGlassCosStyle
+import com.android.systemui.qs.shared.style.liquidGlassEnabled
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -98,6 +101,8 @@ fun VolumePanelSlider(
     val isOneUi = panelStyle == VolumePanelStyle.ONE_UI
     val isMyUi = panelStyle == VolumePanelStyle.MYUI
     val isCos = panelStyle == VolumePanelStyle.COLOR_OS
+    val useLiquidGlass = liquidGlassEnabled()
+    val useClearGlass = useLiquidGlass && isPillStyle && !isOneUi && !isMyUi && !isCos
     val colors =
         when {
             isCos ->
@@ -140,8 +145,12 @@ fun VolumePanelSlider(
                 )
             }
             isPillStyle -> {
-                val active = colorResource(R.color.volume_panel_expandable_track_active)
-                val inactive = colorResource(R.color.volume_panel_expandable_track_inactive)
+                val active =
+                    if (useClearGlass) Color(0xCCFFFFFF)
+                    else colorResource(R.color.volume_panel_expandable_track_active)
+                val inactive =
+                    if (useClearGlass) Color(0x18FFFFFF)
+                    else colorResource(R.color.volume_panel_expandable_track_inactive)
                 SliderDefaults.colors(
                     activeTrackColor = active,
                     inactiveTrackColor = inactive,
@@ -289,12 +298,14 @@ fun VolumePanelSlider(
                     isVertical = isVolumeDialogVertical,
                     modifier =
                         if (isPillStyle) {
-                            Modifier.clip(RoundedCornerShape(trackCornerSize))
-                                .thenIf(!isOneUi && !isMyUi && !isCos) {
+                            val trackShape = RoundedCornerShape(trackCornerSize)
+                            Modifier.clip(trackShape)
+                                .thenIf(useClearGlass) { Modifier.clearLiquidGlass(trackShape) }
+                                .thenIf(!isOneUi && !isMyUi && !isCos && !useClearGlass) {
                                     Modifier.border(
                                         1.dp,
                                         trackOutline,
-                                        RoundedCornerShape(trackCornerSize),
+                                        trackShape,
                                     )
                                 }
                         } else {
@@ -441,19 +452,28 @@ fun VolumePanelSlider(
                 }
             }
         ) {
+            val cosClearGlass = useLiquidGlass && !liquidGlassCosStyle()
             Box(
                 Modifier.align(Alignment.Center)
                     .offset(x = shift)
                     .fillMaxHeight()
                     .width(width * barWidth)
                     .graphicsLayer { scaleX = widen }
-                    .cosGlass(shape)
+                    .then(
+                        if (cosClearGlass) {
+                            Modifier.clip(shape)
+                                .clearLiquidGlass(shape)
+                                .background(Color(0x18FFFFFF))
+                        } else {
+                            Modifier.cosGlass(shape)
+                        }
+                    )
             ) {
                 Box(
                     Modifier.align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .fillMaxHeight(fraction)
-                        .background(Color(0xF7FFFFFF))
+                        .background(if (cosClearGlass) Color(0xCCFFFFFF) else Color(0xF7FFFFFF))
                 )
                 val covered =
                     dimensionResource(R.dimen.volume_panel_cos_slider_height) * fraction > 32.dp

@@ -18,6 +18,9 @@ package com.android.systemui.volume.dialog.ui.binder
 
 import android.app.Dialog
 import android.content.Context
+import android.content.res.Configuration
+import android.os.UserHandle
+import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -25,6 +28,9 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.accessibility.AccessibilityEvent
 import androidx.compose.ui.util.lerp
+import androidx.constraintlayout.widget.ConstraintLayout
+import androidx.core.view.doOnLayout
+import androidx.core.view.updateLayoutParams
 import androidx.core.view.updatePadding
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.FloatValueHolder
@@ -107,11 +113,31 @@ constructor(
         }
         if (isCard) {
             // Expanded, the card moves to the middle of the screen, like One UI's.
+            // Collapsed in portrait, align it right next to the physical volume buttons.
             launchTraced("VDVB#cardGravity") {
                 expansionInteractor.isExpanded.collect { isExpanded ->
-                    dialog.window?.setGravity(
-                        if (isExpanded) Gravity.CENTER else Gravity.END or Gravity.CENTER_VERTICAL
-                    )
+                    val window = dialog.window ?: return@collect
+                    val isPortrait =
+                        root.resources.configuration.orientation ==
+                            Configuration.ORIENTATION_PORTRAIT
+                    if (isExpanded) {
+                        window.setGravity(Gravity.CENTER)
+                        window.attributes = window.attributes.apply { y = 0 }
+                    } else if (isPortrait) {
+                        val screenH = root.resources.displayMetrics.heightPixels
+                        val cardH =
+                            root.height.takeIf { it > 0 }
+                                ?: (248f * root.resources.displayMetrics.density).toInt()
+                        val targetY =
+                            (screenH * volumeButtonMidFraction(root.context) - cardH / 2f)
+                                .toInt()
+                                .coerceAtLeast(0)
+                        window.setGravity(Gravity.END or Gravity.TOP)
+                        window.attributes = window.attributes.apply { y = targetY }
+                    } else {
+                        window.setGravity(Gravity.END or Gravity.CENTER_VERTICAL)
+                        window.attributes = window.attributes.apply { y = 0 }
+                    }
                 }
             }
         }
@@ -166,10 +192,7 @@ constructor(
                         bottom = insetsValues.bottom,
                     )
                     if (isVolumeDialogVertical) {
-                        mainSliderContainer?.updateMargin(
-                            top = getSliderVerticalMargin() - view.paddingTop,
-                            bottom = getSliderVerticalMargin() - view.paddingBottom,
-                        )
+                        mainSliderContainer?.let { alignSliderToVolumeButtons(view, it) }
                     } else {
                         mainSliderContainer?.updateMargin(
                             left = getSliderVerticalMargin() - view.paddingLeft,
@@ -183,6 +206,11 @@ constructor(
 
         for (viewBinder in viewBinders) {
             with(viewBinder) { bind(root) }
+        }
+
+        if (isVolumeDialogVertical && !isCard && mainSliderContainer != null) {
+            alignSliderToVolumeButtons(root, mainSliderContainer)
+            root.doOnLayout { alignSliderToVolumeButtons(root, mainSliderContainer) }
         }
     }
 
@@ -260,6 +288,73 @@ constructor(
         } else {
             mainSliderVerticalMargin
         }
+
+    /**
+     * Miku-Picked UI: aligns the vertical volume slider right next to the physical volume buttons
+     * (using Bezel Pop's volume-up / volume-down coordinates) so the bezel bulge animation flows
+     * seamlessly into the slider edge.
+     */
+    private fun alignSliderToVolumeButtons(root: View, mainSliderContainer: View) {
+        val isPortrait =
+            root.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        val baseMargin = getSliderVerticalMargin()
+        val bottomMargin = (baseMargin - root.paddingBottom).coerceAtLeast(0)
+        if (!isPortrait) {
+            val topMargin = (baseMargin - root.paddingTop).coerceAtLeast(0)
+            mainSliderContainer.updateMargin(top = topMargin, bottom = bottomMargin)
+            (mainSliderContainer.layoutParams as? ConstraintLayout.LayoutParams)?.let { lp ->
+                if (lp.verticalBias != 0.5f) {
+                    mainSliderContainer.updateLayoutParams<ConstraintLayout.LayoutParams> {
+                        verticalBias = 0.5f
+                    }
+                }
+            }
+            return
+        }
+
+        val density = root.resources.displayMetrics.density
+        val screenH = root.height.takeIf { it > 0 } ?: root.resources.displayMetrics.heightPixels
+        val sliderH =
+            mainSliderContainer.height.takeIf { it > 0 }
+                ?: mainSliderContainer.layoutParams.height.takeIf { it > 0 }
+                ?: root.resources.getDimensionPixelSize(R.dimen.volume_dialog_slider_height)
+        val targetCenterY = screenH * volumeButtonMidFraction(root.context)
+        val minTopClearance = root.paddingTop + (68f * density).toInt()
+        val desiredTop = (targetCenterY - sliderH / 2f).toInt()
+        val topClearance = minOf(baseMargin, maxOf(minTopClearance, desiredTop))
+        val topMargin = (topClearance - root.paddingTop).coerceAtLeast(0)
+        val effTop = root.paddingTop + topMargin
+        val effBottom = root.paddingBottom + bottomMargin
+        val span = (screenH - effTop - effBottom - sliderH).coerceAtLeast(1)
+        val bias = ((targetCenterY - effTop - sliderH / 2f) / span).coerceIn(0f, 1f)
+        val edgeMargin = (10f * density).toInt()
+
+        mainSliderContainer.updateLayoutParams<ConstraintLayout.LayoutParams> {
+            this.topMargin = topMargin
+            this.bottomMargin = bottomMargin
+            this.marginEnd = edgeMargin
+            this.verticalBias = bias
+        }
+    }
+
+    private fun volumeButtonMidFraction(context: Context): Float {
+        val cr = context.contentResolver
+        val up =
+            Settings.Secure.getIntForUser(
+                cr,
+                "picked_bezel_pop_up_pos",
+                230,
+                UserHandle.USER_CURRENT,
+            )
+        val down =
+            Settings.Secure.getIntForUser(
+                cr,
+                "picked_bezel_pop_down_pos",
+                330,
+                UserHandle.USER_CURRENT,
+            )
+        return ((up + down) / 2000f).coerceIn(0.08f, 0.92f)
+    }
 
     private class Accessibility(private val viewModel: VolumeDialogViewModel) :
         View.AccessibilityDelegate() {

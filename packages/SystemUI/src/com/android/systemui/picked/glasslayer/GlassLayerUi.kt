@@ -34,8 +34,8 @@ object GlassLayerUi {
     private const val POWER_MENU_TINT = 0.40f
     private const val POWER_MENU_BUTTON_TINT = 0.30f
     private const val POWER_MENU_ACCENT_TINT = 0.70f
-    private const val VOLUME_TINT = 0.40f
-    private const val VOLUME_BUTTON_TINT = 0.30f
+    private const val VOLUME_TINT = 0.22f
+    private const val VOLUME_BUTTON_TINT = 0.18f
     private const val VOLUME_ACTIVE_TINT = 0.65f
     const val STATUS_BAR_CHIP_TINT = 0.70f
     private const val LOCKSCREEN_SHORTCUT_TINT = 0.30f

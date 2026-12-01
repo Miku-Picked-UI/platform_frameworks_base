@@ -11,6 +11,12 @@ import android.animation.PropertyValuesHolder
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
@@ -25,6 +31,7 @@ import android.widget.LinearLayout
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.constraintlayout.widget.ConstraintLayout
+import androidx.core.view.doOnAttach
 import androidx.core.view.updateLayoutParams
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.android.app.animation.Interpolators
@@ -33,9 +40,11 @@ import com.android.app.tracing.coroutines.launchTraced
 import com.android.internal.graphics.drawable.BackgroundBlurDrawable
 import com.android.systemui.penguin.VolumePanelLook
 import com.android.systemui.penguin.VolumePanelLooks
+import com.android.systemui.qs.shared.style.LiquidGlass
 import com.android.systemui.volume.dialog.sliders.ui.CosVolumeSlim
 import com.android.systemui.volume.dialog.sliders.ui.VolumePanelSlider
 import javax.inject.Inject
+import kotlin.math.min
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.onEach
 import com.android.systemui.res.R
@@ -84,6 +93,10 @@ class StyledVolumePanelLook(private val style: VolumePanelStyle) : VolumePanelLo
         }
 
     override fun bindCaptionsButton(button: ImageView) {
+        if (isColumn && LiquidGlass.isEnabled(button.context)) {
+            button.applyClearGlassCircle(selectedTint = 0xCCFFFFFF.toInt())
+            return
+        }
         button.setBackgroundResource(
             when (style) {
                 VolumePanelStyle.ONE_UI -> R.drawable.volume_panel_oneui_captions_background
@@ -103,7 +116,11 @@ class StyledVolumePanelLook(private val style: VolumePanelStyle) : VolumePanelLo
 
     override fun bindSettingsButton(button: ImageButton): Boolean {
         if (isColumn) {
-            button.setBackgroundResource(R.drawable.volume_panel_expandable_button_background)
+            if (LiquidGlass.isEnabled(button.context)) {
+                button.applyClearGlassCircle()
+            } else {
+                button.setBackgroundResource(R.drawable.volume_panel_expandable_button_background)
+            }
             button.imageTintList =
                 ColorStateList.valueOf(
                     button.context.getColor(R.color.volume_panel_expandable_icon_on_inactive)
@@ -209,7 +226,6 @@ class StyledVolumePanelLook(private val style: VolumePanelStyle) : VolumePanelLo
                         R.dimen.volume_panel_expandable_slider_height
                     }
                 )
-            if (isCos) verticalBias = COS_SLIDER_VERTICAL_BIAS
         }
         val floating = host.floatingSlidersContainer
         (floating as? LinearLayout)?.showDividers = LinearLayout.SHOW_DIVIDER_NONE
@@ -235,7 +251,11 @@ class StyledVolumePanelLook(private val style: VolumePanelStyle) : VolumePanelLo
                 height = view.resources.getDimensionPixelSize(R.dimen.volume_panel_cos_more_height)
             }
         } else if (style == VolumePanelStyle.EXPANDABLE) {
-            button.setBackgroundResource(R.drawable.volume_panel_expandable_button_background)
+            if (LiquidGlass.isEnabled(view.context)) {
+                button.applyClearGlassCircle()
+            } else {
+                button.setBackgroundResource(R.drawable.volume_panel_expandable_button_background)
+            }
             button.imageTintList =
                 ColorStateList.valueOf(
                     view.context.getColor(R.color.volume_panel_expandable_icon_on_inactive)
@@ -452,7 +472,94 @@ class StyledVolumePanelLook(private val style: VolumePanelStyle) : VolumePanelLo
     // Miku-Picked UI: the panel is always on the right here (no "volume panel on the left").
     @Suppress("UNUSED_PARAMETER")
     private fun isPanelOnLeft(view: View): Boolean = false
+
+    private fun View.applyClearGlassCircle(
+        idleTint: Int = CLEAR_GLASS_BUTTON_TINT,
+        selectedTint: Int = idleTint,
+    ) {
+        val density = resources.displayMetrics.density
+        doOnAttach { attached ->
+            val blur =
+                attached.viewRootImpl?.createBackgroundBlurDrawable()?.apply {
+                    setBlurRadius(CLEAR_GLASS_BLUR_RADIUS)
+                    setColor(0)
+                }
+            attached.background = ClearGlassCircleDrawable(blur, density, idleTint, selectedTint)
+        }
+    }
 }
 
-private const val COS_SLIDER_VERTICAL_BIAS = 0.25f
+private class ClearGlassCircleDrawable(
+    private val blur: BackgroundBlurDrawable?,
+    private val density: Float,
+    private val idleTint: Int,
+    private val selectedTint: Int,
+) : Drawable() {
+    private var baseColor = idleTint
+    private var drawableAlpha = 255
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = idleTint }
+    private val rect = RectF()
+    private val radii = FloatArray(8)
+    private var radius = 0f
+
+    override fun onBoundsChange(bounds: Rect) {
+        super.onBoundsChange(bounds)
+        rect.set(bounds)
+        radius = min(bounds.width(), bounds.height()) / 2f
+        radii.fill(radius)
+        blur?.setBounds(bounds)
+        blur?.setCornerRadius(radius)
+    }
+
+    override fun isStateful(): Boolean = selectedTint != idleTint
+
+    override fun onStateChange(state: IntArray): Boolean {
+        val active =
+            state.contains(android.R.attr.state_selected) ||
+                state.contains(android.R.attr.state_activated)
+        val next = if (active) selectedTint else idleTint
+        if (baseColor != next) {
+            baseColor = next
+            applyFillColor()
+            invalidateSelf()
+            return true
+        }
+        return false
+    }
+
+    private fun applyFillColor() {
+        fillPaint.color = baseColor
+        fillPaint.alpha = (android.graphics.Color.alpha(baseColor) * drawableAlpha) / 255
+    }
+
+    override fun draw(canvas: Canvas) {
+        if (rect.width() < 1f || rect.height() < 1f) return
+        blur?.draw(canvas)
+        canvas.drawRoundRect(rect, radius, radius, fillPaint)
+        LiquidGlass.drawRim(canvas, rect, radii, density)
+    }
+
+    override fun setVisible(visible: Boolean, restart: Boolean): Boolean {
+        blur?.setVisible(visible, restart)
+        return super.setVisible(visible, restart)
+    }
+
+    override fun setAlpha(alpha: Int) {
+        drawableAlpha = alpha.coerceIn(0, 255)
+        blur?.setAlpha(drawableAlpha)
+        applyFillColor()
+        invalidateSelf()
+    }
+
+    override fun setColorFilter(colorFilter: ColorFilter?) {
+        fillPaint.colorFilter = colorFilter
+        invalidateSelf()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
+
+private const val CLEAR_GLASS_BLUR_RADIUS = 16
+private const val CLEAR_GLASS_BUTTON_TINT = 0x1CFFFFFF
 private const val COS_SLIM_WIDTH = 0.16f
