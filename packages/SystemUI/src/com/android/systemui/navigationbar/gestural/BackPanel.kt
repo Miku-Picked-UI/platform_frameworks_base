@@ -31,7 +31,7 @@ private const val DEBUG = false
 
 // Liquid Glass back arrow: a light blur, like the Now Bar's clear glass, and the PIN keys' tint.
 private const val GLASS_BLUR_RADIUS = 16
-private const val GLASS_TINT = 0x1FFFFFFF
+private const val GLASS_TINT = 0x0AFFFFFF
 
 // QWEA0/Liquid-Glass-Android two-lobe normal-lit specular rim + facing glow for the back ball.
 private const val BACK_GLASS_RIM_AGSL =
