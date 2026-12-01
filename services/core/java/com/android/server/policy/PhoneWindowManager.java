@@ -4502,6 +4502,9 @@ public class PhoneWindowManager implements WindowManagerPolicy {
 
         final boolean interactive = (policyFlags & FLAG_INTERACTIVE) != 0;
 
+        // [Miku-Picked UI] Bezel Pop: notify SystemUI of volume/power button presses.
+        PickedBezelPop.onKey(mContext, event, interactive);
+
         // [Evolution X] Pocket mode: in a pocket, only the power, volume and media keys work
         // while the screen is off or the pocket lock shows.
         if (mIsDeviceInPocket && (!interactive || mPocketLockShowing)) {

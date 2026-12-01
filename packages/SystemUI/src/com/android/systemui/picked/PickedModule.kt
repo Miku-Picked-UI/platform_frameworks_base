@@ -12,6 +12,7 @@ import com.android.systemui.picked.refreshrate.PickedRefreshRateController
 import com.android.systemui.picked.charging.ChargingAnimationController
 import com.android.systemui.picked.oneuisland.OneUislandHost
 import com.android.systemui.picked.perfoverlay.PerfOverlayController
+import com.android.systemui.picked.bezelpop.BezelPopController
 import com.android.systemui.picked.sidebar.GlassSidebarController
 import com.android.systemui.picked.tether.TetherLteController
 import com.android.systemui.qs.QsEventLogger
@@ -108,6 +109,12 @@ interface PickedModule {
     @IntoMap
     @ClassKey(GlassSidebarController::class)
     fun bindGlassSidebarController(controller: GlassSidebarController): CoreStartable
+
+    /** [Miku-Picked UI] Bezel Pop hardware button edge bulge overlay */
+    @Binds
+    @IntoMap
+    @ClassKey(BezelPopController::class)
+    fun bindBezelPopController(controller: BezelPopController): CoreStartable
 
     companion object {
         /** [Miku-Picked UI] Wireless PowerShare tile config */

@@ -13932,6 +13932,9 @@ public class AudioService extends IAudioService.Stub
         public void postVolumeChanged(int streamType, int flags) {
             if (mController == null)
                 return;
+            if (com.android.server.policy.PickedBezelPop.shouldHideVolumePanel()) {
+                flags &= ~AudioManager.FLAG_SHOW_UI;
+            }
             try {
                 mController.volumeChanged(streamType, flags);
             } catch (RemoteException e) {
