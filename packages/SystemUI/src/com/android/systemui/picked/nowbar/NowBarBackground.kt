@@ -177,12 +177,14 @@ class NowBarBackground(private val view: View) {
                     glassBroken = true
                     return false
                 }
-        val density = view.resources.displayMetrics.density
+        val minDim = minOf(width, height).toFloat()
+        val bevel = maxOf(minOf(BEVEL_WIDTH_PX, minDim * 0.3f), 2f)
+        val rimBandMax = maxOf(minOf(RIM_BAND_MAX_PX, minDim * 0.05f), 2f)
         try {
             shader.setFloatUniform("uSize", width.toFloat(), height.toFloat())
             shader.setFloatUniform("uRadius", radius)
-            shader.setFloatUniform("uBezel", minOf(radius, BEZEL_DP * density))
-            shader.setFloatUniform("uDp", density)
+            shader.setFloatUniform("uBevel", bevel)
+            shader.setFloatUniform("uRimBandMax", rimBandMax)
             shader.setFloatUniform("uLight", LIGHT_X, LIGHT_Y)
         } catch (t: Throwable) {
             Log.e(TAG, "liquid glass disabled", t)
@@ -211,56 +213,57 @@ class NowBarBackground(private val view: View) {
         private val FROSTED_TINT = Color.argb(0x73, 0x16, 0x16, 0x1A)
         private val NO_BLUR_TINT = Color.argb(0xC7, 0x16, 0x16, 0x1A)
 
-        private const val BEZEL_DP = 14f
+        private const val BEVEL_WIDTH_PX = 48f
+        private const val RIM_BAND_MAX_PX = 6f
 
-        // Direction the light travels in (from the top left, pointing down and right).
-        private const val LIGHT_X = 0.4472f
-        private const val LIGHT_Y = 0.8944f
+        // QWEA0/Liquid-Glass-Android default light direction (top-left, pointing down-right).
+        private const val LIGHT_X = 0.866f
+        private const val LIGHT_Y = 0.5f
 
         /**
-         * Glass rim for a rounded rect of size uSize at the origin. Output is premultiplied
-         * white (highlights) drawn src-over the tinted blur.
+         * QWEA0/Liquid-Glass-Android two-lobe normal-lit specular rim + facing-side inner glow
+         * for a rounded rect of size uSize at the origin. Output is premultiplied white drawn
+         * src-over the tinted blur.
          */
         private const val RIM_SHADER =
             """
             uniform float2 uSize;
             uniform float uRadius;
-            uniform float uBezel;
-            uniform float uDp;
+            uniform float uBevel;
+            uniform float uRimBandMax;
             uniform float2 uLight;
 
-            float roundRect(float2 p, float2 halfSize, float r) {
+            float sdRoundedBox(float2 p, float2 halfSize, float r) {
                 float2 q = abs(p) - halfSize + r;
-                return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+                return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
             }
 
             half4 main(float2 coord) {
                 float2 halfSize = uSize * 0.5;
                 float2 p = coord - halfSize;
-                float d = roundRect(p, halfSize, uRadius);
-                float coverage = clamp(0.5 - d, 0.0, 1.0);
-                if (coverage <= 0.0) return half4(0.0);
+                float d = sdRoundedBox(p, halfSize, uRadius);
+                float cov = clamp(0.5 - d / 1.5, 0.0, 1.0);
+                if (cov <= 0.004) return half4(0.0);
 
-                // Outward normal from the distance field's gradient.
-                float e = 0.5;
-                float2 g = float2(
-                    roundRect(p + float2(e, 0.0), halfSize, uRadius) -
-                        roundRect(p - float2(e, 0.0), halfSize, uRadius),
-                    roundRect(p + float2(0.0, e), halfSize, uRadius) -
-                        roundRect(p - float2(0.0, e), halfSize, uRadius));
-                float2 n = g / max(length(g), 0.0001);
-
-                // 1 at the edge, falling to 0 across the bezel (a convex lip).
-                float t = clamp(-d / uBezel, 0.0, 1.0);
-                float lip = pow(1.0 - t, 2.2);
+                float2 n = float2(
+                    sdRoundedBox(p + float2(1.0, 0.0), halfSize, uRadius) -
+                        sdRoundedBox(p - float2(1.0, 0.0), halfSize, uRadius),
+                    sdRoundedBox(p + float2(0.0, 1.0), halfSize, uRadius) -
+                        sdRoundedBox(p - float2(0.0, 1.0), halfSize, uRadius));
+                float nLen = length(n);
+                n = (nLen > 0.0001) ? (n / nLen) : float2(0.0, -1.0);
 
                 float facing = dot(n, -uLight);
-                float spec = pow(max(facing, 0.0), 2.5) * lip * 0.55;
-                float back = pow(max(-facing, 0.0), 3.0) * lip * 0.22;
-                float edge = (1.0 - smoothstep(0.0, 1.2 * uDp, -d)) * 0.42;
-                float sheen = (1.0 - coord.y / uSize.y) * 0.05;
+                float lobeF = facing > 0.0 ? pow(facing, 4.5) : 0.0;
+                float lobeB = facing < 0.0 ? pow(-facing, 4.5) : 0.0;
 
-                float a = clamp(spec + back + edge + sheen, 0.0, 1.0) * coverage;
+                float bandW = clamp(uBevel * 0.3, 2.0, uRimBandMax);
+                float glowIn = clamp((-d - 1.0) / 2.0, 0.0, 1.0);
+                float gBase = clamp(1.0 - (-d - 3.0) / bandW, 0.0, 1.0);
+                float glow = glowIn * (gBase > 0.0 ? pow(gBase, 1.5) : 0.0) * cov;
+                float hair = clamp(1.0 - abs(d + 1.0) / 2.0, 0.0, 1.0) * cov;
+
+                float a = clamp((hair * 0.70 * (lobeF + lobeB) + glow * 0.10 * lobeF), 0.0, 1.0);
                 return half4(a, a, a, a);
             }
             """

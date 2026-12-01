@@ -24,88 +24,103 @@ import android.graphics.RuntimeShader;
  */
 final class GlassLens {
 
-    private static final float REFRACTION_RATIO = 0.18f;
-    private static final float MAX_EDGE_PX = 40f;
-    private static final float DISPERSION = 0.06f;
-    private static final float SATURATION = 1.15f;
-    private static final float RIM_WIDTH = 2.5f;
+    // QWEA0/Liquid-Glass-Android (v2.0) defaults.
+    private static final float BEVEL_WIDTH_PX = 48f;
+    private static final float REFRACT_HEIGHT_PX = 160f;
+    private static final float FALLOFF = 2.0f;
+    private static final float DISPERSION = 0.10f;
+    private static final float SATURATION = 1.40f;
+    private static final float RIM_BAND_MAX_PX = 6.0f;
+    private static final float ADAPTIVE_REF_PX = 330f; // 110dp at ~3x density
 
-    // Glass Layer's light, from the top left: normalize(-0.5, -0.85).
-    private static final float LIGHT_X = -0.507f;
-    private static final float LIGHT_Y = -0.862f;
+    // QWEA0/Liquid-Glass-Android default light direction (top-left, pointing down-right).
+    private static final float LIGHT_X = 0.866f;
+    private static final float LIGHT_Y = 0.5f;
 
     private static final String SOURCE = ""
             + "uniform shader image;\n"
             + "uniform float2 origin;\n"
             + "uniform float2 size;\n"
             + "uniform float4 radii;\n"
-            + "uniform float refraction;\n"
-            + "uniform float edge;\n"
+            + "uniform float bevel;\n"
+            + "uniform float refractPx;\n"
+            + "uniform float falloff;\n"
             + "uniform float dispersion;\n"
-            + "uniform float rim;\n"
-            + "uniform float rimWidth;\n"
-            + "uniform float reflection;\n"
-            + "uniform float shadow;\n"
+            + "uniform float specStrength;\n"
+            + "uniform float rimBandMax;\n"
             + "uniform float saturation;\n"
             + "uniform float2 lightDir;\n"
-            + "float corner(float2 a, float r) {\n"
-            + "    float2 q = r - a;\n"
-            + "    float k = max(min(edge * 0.5, r), 1.0);\n"
-            + "    float h = clamp(0.5 + 0.5 * (q.y - q.x) / k, 0.0, 1.0);\n"
-            + "    float inside = mix(q.x, q.y, h) + k * h * (1.0 - h);\n"
-            + "    return length(max(q, 0.0)) + min(inside, 0.0) - r;\n"
-            + "}\n"
-            + "float shape(float2 coord) {\n"
-            + "    float2 p = coord - origin;\n"
-            + "    float2 far = size - p;\n"
-            + "    float d = corner(p, radii.x);\n"
-            + "    d = max(d, corner(float2(far.x, p.y), radii.y));\n"
-            + "    d = max(d, corner(far, radii.z));\n"
-            + "    return max(d, corner(float2(p.x, far.y), radii.w));\n"
+            + "float sdRoundedBox4(float2 p, float2 b, float4 r) {\n"
+            + "    float rx = (p.x > 0.0) ? ((p.y > 0.0) ? r.z : r.y) : ((p.y > 0.0) ? r.w : r.x);\n"
+            + "    float2 q = abs(p) - b + rx;\n"
+            + "    return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - rx;\n"
             + "}\n"
             + "half4 main(float2 coord) {\n"
-            + "    float2 e = float2(1.0, 0.0);\n"
-            + "    float d = shape(coord);\n"
-            + "    float2 normal = float2(shape(coord + e.xy) - shape(coord - e.xy),\n"
-            + "                           shape(coord + e.yx) - shape(coord - e.yx));\n"
-            + "    normal = normal / max(length(normal), 0.0001);\n"
-            + "    float band = clamp(1.0 + d / max(edge, 1.0), 0.0, 1.0);\n"
-            + "    float bend = band * band * band;\n"
-            + "    float2 offset = -normal * refraction * bend;\n"
-            + "    float rimBand = smoothstep(-rimWidth, 0.0, d);\n"
-            + "    float light = clamp(dot(normal, lightDir), 0.0, 1.0);\n"
-            + "    float shade = clamp(dot(normal, normalize(float2(0.5, 0.85))), 0.0, 1.0);\n"
-            + "    half4 color;\n"
-            + "    color.r = image.eval(coord + offset * (1.0 + dispersion)).r;\n"
-            + "    color.g = image.eval(coord + offset).g;\n"
-            + "    color.b = image.eval(coord + offset * (1.0 - dispersion)).b;\n"
-            + "    color.a = image.eval(coord + offset).a;\n"
-            + "    half luma = dot(color.rgb, half3(0.2126, 0.7152, 0.0722));\n"
-            + "    color.rgb = clamp(mix(half3(luma), color.rgb, half(saturation)), 0.0, 1.0);\n"
-            + "    half lit = half(clamp(rim * rimBand * (0.18 + 0.5 * light)\n"
-            + "            + reflection * bend * 0.12 * light, 0.0, 1.0));\n"
-            + "    half dark = half(clamp(shadow * bend * 0.06 * shade, 0.0, 1.0));\n"
-            + "    color.rgb += half3(lit);\n"
-            + "    color.rgb -= half3(dark * color.a);\n"
-            + "    color.a = clamp(max(color.a, lit + dark), 0.0, 1.0);\n"
-            + "    color.rgb = clamp(color.rgb, 0.0, color.a);\n"
-            + "    if (color.a < 0.02) return half4(0.0);\n"
-            + "    return color;\n"
+            + "    float2 halfSize = size * 0.5;\n"
+            + "    float2 p = coord - (origin + halfSize);\n"
+            + "    float d = sdRoundedBox4(p, halfSize, radii);\n"
+            + "    float cov = clamp(0.5 - d / 1.5, 0.0, 1.0);\n"
+            + "    if (cov <= 0.004) return half4(0.0);\n"
+            + "    float2 n = float2(\n"
+            + "        sdRoundedBox4(p + float2(1.0, 0.0), halfSize, radii)\n"
+            + "            - sdRoundedBox4(p - float2(1.0, 0.0), halfSize, radii),\n"
+            + "        sdRoundedBox4(p + float2(0.0, 1.0), halfSize, radii)\n"
+            + "            - sdRoundedBox4(p - float2(0.0, 1.0), halfSize, radii));\n"
+            + "    float nLen = length(n);\n"
+            + "    n = (nLen > 0.0001) ? (n / nLen) : float2(0.0, -1.0);\n"
+            + "    float t = clamp(-d / max(bevel, 1.0), 0.0, 1.0);\n"
+            + "    float slope;\n"
+            + "    if (falloff > 0.001) {\n"
+            + "        float gB = pow(5.0, -falloff);\n"
+            + "        slope = (pow(1.0 + 4.0 * t, -falloff) - gB) / (1.0 - gB);\n"
+            + "    } else {\n"
+            + "        float edge = 1.0 - t;\n"
+            + "        slope = edge * edge;\n"
+            + "    }\n"
+            + "    float2 offset = -n * (slope * refractPx);\n"
+            + "    float2 lo = origin + float2(1.0);\n"
+            + "    float2 hi = origin + size - float2(1.0);\n"
+            + "    float2 cR = clamp(coord + offset * (1.0 - dispersion * slope), lo, hi);\n"
+            + "    float2 cG = clamp(coord + offset, lo, hi);\n"
+            + "    float2 cB = clamp(coord + offset * (1.0 + dispersion * slope), lo, hi);\n"
+            + "    half4 gSample = image.eval(cG);\n"
+            + "    float a = float(gSample.a);\n"
+            + "    float3 col = float3(image.eval(cR).r, gSample.g, image.eval(cB).b);\n"
+            + "    if (a > 0.001) col = clamp(col / a, float3(0.0), float3(1.0));\n"
+            + "    float lum = dot(col, float3(0.2126, 0.7152, 0.0722));\n"
+            + "    if (saturation <= 1.0) {\n"
+            + "        col = mix(float3(lum), col, saturation);\n"
+            + "    } else {\n"
+            + "        float satNow = max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b));\n"
+            + "        float room = 1.0 - smoothstep(0.2, 0.85, satNow);\n"
+            + "        float hl = 1.0 - smoothstep(0.75, 0.98, lum);\n"
+            + "        float amount = 1.0 + (saturation - 1.0) * mix(0.3, 1.0, room * hl);\n"
+            + "        col = clamp(mix(float3(lum), col, amount), float3(0.0), float3(1.0));\n"
+            + "    }\n"
+            + "    float facing = dot(n, -lightDir);\n"
+            + "    float lobeF = facing > 0.0 ? pow(facing, 4.5) : 0.0;\n"
+            + "    float lobeB = facing < 0.0 ? pow(-facing, 4.5) : 0.0;\n"
+            + "    float bandW = clamp(bevel * 0.3, 2.0, rimBandMax);\n"
+            + "    float glowIn = clamp((-d - 1.0) / 2.0, 0.0, 1.0);\n"
+            + "    float gBase = clamp(1.0 - (-d - 3.0) / bandW, 0.0, 1.0);\n"
+            + "    float glow = glowIn * (gBase > 0.0 ? pow(gBase, 1.5) : 0.0) * cov;\n"
+            + "    float hair = clamp(1.0 - abs(d + 1.0) / 2.0, 0.0, 1.0) * cov;\n"
+            + "    float spec = (hair * 0.70 * (lobeF + lobeB) + glow * 0.10 * lobeF) * specStrength;\n"
+            + "    float outA = clamp(max(a, spec), 0.0, 1.0) * cov;\n"
+            + "    if (outA < 0.02) return half4(0.0);\n"
+            + "    float3 premul = clamp(col * a + float3(spec), float3(0.0), float3(1.0)) * cov;\n"
+            + "    return half4(half3(min(premul, float3(outA))), half(outA));\n"
             + "}\n";
 
     private final RuntimeShader mShader = new RuntimeShader(SOURCE);
     private final RenderNode mNode = new RenderNode("GlassLayerLens");
     private final Matrix mMatrix = new Matrix();
     private final float mRefraction;
-    private final float mReflection;
     private final float mRim;
-    private final float mShadow;
 
     GlassLens(float refraction, float reflection, float rim, float shadow) {
         mRefraction = refraction;
-        mReflection = reflection;
         mRim = rim;
-        mShadow = shadow;
     }
 
     /**
@@ -130,19 +145,23 @@ final class GlassLens {
             mNode.endRecording();
         }
 
-        float base = Math.min(Math.min(width, height) * REFRACTION_RATIO, MAX_EDGE_PX);
-        float r = Math.min(radius, Math.min(width, height) / 2f);
+        float minDim = Math.min(width, height);
+        float r = Math.min(radius, minDim / 2f);
+        float bevelEff = Math.max(Math.min(BEVEL_WIDTH_PX, minDim * 0.3f), 2f);
+        float refractCap = 0.7f * minDim * Math.min(1f, minDim / ADAPTIVE_REF_PX);
+        float refractEff = Math.min(REFRACT_HEIGHT_PX * mRefraction * 0.5f, refractCap);
+        float rimBandMax = Math.max(Math.min(RIM_BAND_MAX_PX, minDim * 0.05f), 2f);
+
         mShader.setFloatUniform("lightDir", LIGHT_X, LIGHT_Y);
         mShader.setFloatUniform("origin", pad, pad);
         mShader.setFloatUniform("size", width, height);
         mShader.setFloatUniform("radii", r, r, r, r);
-        mShader.setFloatUniform("refraction", base * mRefraction);
-        mShader.setFloatUniform("edge", Math.max(base, 1f));
+        mShader.setFloatUniform("bevel", bevelEff);
+        mShader.setFloatUniform("refractPx", refractEff);
+        mShader.setFloatUniform("falloff", FALLOFF);
         mShader.setFloatUniform("dispersion", DISPERSION);
-        mShader.setFloatUniform("rim", mRim);
-        mShader.setFloatUniform("rimWidth", RIM_WIDTH);
-        mShader.setFloatUniform("reflection", mReflection);
-        mShader.setFloatUniform("shadow", mShadow);
+        mShader.setFloatUniform("specStrength", mRim);
+        mShader.setFloatUniform("rimBandMax", rimBandMax);
         mShader.setFloatUniform("saturation", SATURATION);
         mNode.setRenderEffect(RenderEffect.createRuntimeShaderEffect(mShader, "image"));
         mNode.setAlpha(alpha);

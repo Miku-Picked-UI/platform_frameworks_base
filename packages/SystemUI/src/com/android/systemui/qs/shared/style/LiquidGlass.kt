@@ -423,11 +423,11 @@ object LiquidGlass {
             x1,
             bottom,
             intArrayOf(
-                white(LiquidGlassTune.f("rim_tl", 0.32f)),
-                white(LiquidGlassTune.f("rim_tl_mid", 0.32f)),
-                white(LiquidGlassTune.f("rim_mid", 0.32f)),
-                white(LiquidGlassTune.f("rim_br_mid", 0.32f)),
-                white(LiquidGlassTune.f("rim_br", 0.32f)),
+                white(LiquidGlassTune.f("rim_tl", 0.0f)),
+                white(LiquidGlassTune.f("rim_tl_mid", 0.0f)),
+                white(LiquidGlassTune.f("rim_mid", 0.0f)),
+                white(LiquidGlassTune.f("rim_br_mid", 0.0f)),
+                white(LiquidGlassTune.f("rim_br", 0.0f)),
             ),
             floatArrayOf(0f, 0.18f, 0.5f, 0.82f, 1f),
             Shader.TileMode.CLAMP,
@@ -457,6 +457,8 @@ object LiquidGlass {
             darkPaint.color = android.graphics.Color.argb(dark, 0f, 0f, 0f)
             drawRoundRectStroke(canvas, rimRect, rimRadii, darkPaint)
         }
+        val rimAlpha = LiquidGlassTune.f("rim_mid", 0.0f) * LiquidGlassTune.f("view_rim", 0.9f)
+        if (rimAlpha <= 0f) return
         val width = rimWidthDp * density
         rimRect.set(rect)
         rimRect.inset(width / 2f + hair, width / 2f + hair)
@@ -464,16 +466,11 @@ object LiquidGlass {
         rimPath.reset()
         rimPath.addRoundRect(rimRect, rimRadii, android.graphics.Path.Direction.CW)
         rimPaint.strokeWidth = width
-        // Miku-Picked UI: the rim is an even hairline, so a solid color instead of a new
-        // gradient shader per call (this ran for every notification card on every scroll frame).
+        // Miku-Picked UI: SurfaceFlinger's QWEA0 Liquid Glass shader draws the directional
+        // two-lobe specular rim; this flat hairline stays off by default unless debug.lg.rim_mid
+        // is set.
         rimPaint.shader = null
-        rimPaint.color =
-            android.graphics.Color.argb(
-                LiquidGlassTune.f("rim_mid", 0.32f) * LiquidGlassTune.f("view_rim", 0.9f),
-                1f,
-                1f,
-                1f,
-            )
+        rimPaint.color = android.graphics.Color.argb(rimAlpha, 1f, 1f, 1f)
         drawRoundRectStroke(canvas, rimRect, rimRadii, rimPaint)
     }
 
