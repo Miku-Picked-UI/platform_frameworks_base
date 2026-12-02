@@ -861,15 +861,19 @@ class BackPanel(context: Context, private val latencyTracker: LatencyTracker) : 
         }
         blur.alpha = (255 * backgroundAlpha.pos).toInt().coerceIn(0, 255)
         blur.setBounds(
-            rect.left.toInt(),
-            rect.top.toInt(),
-            rect.right.toInt(),
-            rect.bottom.toInt(),
+            Math.round(rect.left),
+            Math.round(rect.top),
+            Math.round(rect.right),
+            Math.round(rect.bottom),
         )
         blur.draw(canvas)
     }
 
     private fun drawGlassRim(canvas: Canvas, rect: RectF, edgeCorner: Float, farCorner: Float) {
+        // When system-wide Liquid Glass is active, SurfaceFlinger's BlurFilter already draws the
+        // QWEA0 two-lobe specular rim + facing glow in the exact same compositor pass as the glass
+        // slab; drawing a second Canvas rim here causes a double/offset outline while wobbling.
+        if (LiquidGlass.isEnabled(context)) return
         // The ColorOS style is frosted glass without the iOS-like lit rim.
         if (LiquidGlass.cosStyle(context).value) return
         val w = rect.width()
