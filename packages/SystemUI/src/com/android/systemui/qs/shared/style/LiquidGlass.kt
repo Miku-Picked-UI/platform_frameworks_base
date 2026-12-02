@@ -423,11 +423,11 @@ object LiquidGlass {
             x1,
             bottom,
             intArrayOf(
-                white(LiquidGlassTune.f("rim_tl", 0.32f)),
-                white(LiquidGlassTune.f("rim_tl_mid", 0.32f)),
-                white(LiquidGlassTune.f("rim_mid", 0.32f)),
-                white(LiquidGlassTune.f("rim_br_mid", 0.32f)),
-                white(LiquidGlassTune.f("rim_br", 0.32f)),
+                white(LiquidGlassTune.f("rim_tl", 0.0f)),
+                white(LiquidGlassTune.f("rim_tl_mid", 0.0f)),
+                white(LiquidGlassTune.f("rim_mid", 0.0f)),
+                white(LiquidGlassTune.f("rim_br_mid", 0.0f)),
+                white(LiquidGlassTune.f("rim_br", 0.0f)),
             ),
             floatArrayOf(0f, 0.18f, 0.5f, 0.82f, 1f),
             Shader.TileMode.CLAMP,
@@ -438,10 +438,114 @@ object LiquidGlass {
     private val darkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val rimRect = RectF()
     private val rimRadii = FloatArray(8)
+    private var qweaRimShader: android.graphics.RuntimeShader? = null
+    private val qweaRimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var qweaRimBroken = false
+
+    private const val QWEA_RIM_AGSL =
+        """
+        uniform float2 uOrigin;
+        uniform float2 uSize;
+        uniform float4 uRadii;
+        uniform float uBevel;
+        uniform float uRimBandMax;
+        uniform float uStrength;
+
+        float sdRoundedBox4(float2 p, float2 b, float4 r) {
+            float rx = (p.x > 0.0) ? ((p.y > 0.0) ? r.z : r.y) : ((p.y > 0.0) ? r.w : r.x);
+            float2 q = abs(p) - b + rx;
+            return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - rx;
+        }
+
+        half4 main(float2 coord) {
+            float2 halfSize = uSize * 0.5;
+            float2 p = coord - (uOrigin + halfSize);
+            float d = sdRoundedBox4(p, halfSize, uRadii);
+            float cov = clamp(0.5 - d / 1.5, 0.0, 1.0);
+            if (cov <= 0.004) return half4(0.0);
+
+            float2 n = float2(
+                sdRoundedBox4(p + float2(1.0, 0.0), halfSize, uRadii) -
+                    sdRoundedBox4(p - float2(1.0, 0.0), halfSize, uRadii),
+                sdRoundedBox4(p + float2(0.0, 1.0), halfSize, uRadii) -
+                    sdRoundedBox4(p - float2(0.0, 1.0), halfSize, uRadii));
+            float nLen = length(n);
+            n = (nLen > 0.0001) ? (n / nLen) : float2(0.0, -1.0);
+
+            float facing = dot(n, -float2(0.866, 0.5));
+            float lobeF = facing > 0.0 ? pow(facing, 4.5) : 0.0;
+            float lobeB = facing < 0.0 ? pow(-facing, 4.5) : 0.0;
+
+            float bandW = clamp(uBevel * 0.3, 2.0, uRimBandMax);
+            float glowIn = clamp((-d - 1.0) / 2.0, 0.0, 1.0);
+            float gBase = clamp(1.0 - (-d - 3.0) / bandW, 0.0, 1.0);
+            float glow = glowIn * (gBase > 0.0 ? pow(gBase, 1.5) : 0.0) * cov;
+            float hair = clamp(1.0 - abs(d + 1.0) / 2.0, 0.0, 1.0) * cov;
+
+            float a = clamp((hair * (0.12 + 0.65 * (lobeF + lobeB)) + glow * 0.10 * lobeF) * uStrength, 0.0, 1.0);
+            return half4(a, a, a, a);
+        }
+        """
+
+    internal fun drawQweaRim(
+        canvas: Canvas,
+        rect: RectF,
+        tl: Float,
+        tr: Float,
+        br: Float,
+        bl: Float,
+        strength: Float,
+    ): Boolean {
+        if (qweaRimBroken || !canvas.isHardwareAccelerated || strength <= 0f) return false
+        val w = rect.width()
+        val h = rect.height()
+        if (w <= 1f || h <= 1f) return false
+        val shader =
+            qweaRimShader
+                ?: try {
+                    android.graphics.RuntimeShader(QWEA_RIM_AGSL).also {
+                        qweaRimShader = it
+                        qweaRimPaint.shader = it
+                    }
+                } catch (_: Throwable) {
+                    qweaRimBroken = true
+                    return false
+                }
+        val minDim = minOf(w, h)
+        val maxR = minDim * 0.5f
+        val bevel = maxOf(minOf(48f, minDim * 0.35f), 2f)
+        val rimBandMax = maxOf(minOf(6f, minDim * 0.08f), 2f)
+        shader.setFloatUniform("uOrigin", rect.left, rect.top)
+        shader.setFloatUniform("uSize", w, h)
+        shader.setFloatUniform(
+            "uRadii",
+            tl.coerceIn(0f, maxR),
+            tr.coerceIn(0f, maxR),
+            br.coerceIn(0f, maxR),
+            bl.coerceIn(0f, maxR),
+        )
+        shader.setFloatUniform("uBevel", bevel)
+        shader.setFloatUniform("uRimBandMax", rimBandMax)
+        shader.setFloatUniform("uStrength", strength)
+        canvas.drawRect(rect, qweaRimPaint)
+        return true
+    }
 
     @JvmStatic
     fun drawRim(canvas: Canvas, rect: RectF, radii: FloatArray, density: Float) {
         if (rect.isEmpty) return
+        if (drawQweaRim(
+                canvas,
+                rect,
+                radii[0],
+                radii[2],
+                radii[4],
+                radii[6],
+                LiquidGlassTune.f("view_rim", 0.9f),
+            )
+        ) {
+            return
+        }
         rimPath.reset()
         rimPath.addRoundRect(rect, radii, android.graphics.Path.Direction.CW)
         drawRoundRectGlow(canvas, rect, radii, density, LiquidGlassTune.f("view_glow", 0.0f))
@@ -457,6 +561,8 @@ object LiquidGlass {
             darkPaint.color = android.graphics.Color.argb(dark, 0f, 0f, 0f)
             drawRoundRectStroke(canvas, rimRect, rimRadii, darkPaint)
         }
+        val rimAlpha = LiquidGlassTune.f("rim_mid", 0.32f) * LiquidGlassTune.f("view_rim", 0.9f)
+        if (rimAlpha <= 0f) return
         val width = rimWidthDp * density
         rimRect.set(rect)
         rimRect.inset(width / 2f + hair, width / 2f + hair)
@@ -464,16 +570,8 @@ object LiquidGlass {
         rimPath.reset()
         rimPath.addRoundRect(rimRect, rimRadii, android.graphics.Path.Direction.CW)
         rimPaint.strokeWidth = width
-        // Miku-Picked UI: the rim is an even hairline, so a solid color instead of a new
-        // gradient shader per call (this ran for every notification card on every scroll frame).
         rimPaint.shader = null
-        rimPaint.color =
-            android.graphics.Color.argb(
-                LiquidGlassTune.f("rim_mid", 0.32f) * LiquidGlassTune.f("view_rim", 0.9f),
-                1f,
-                1f,
-                1f,
-            )
+        rimPaint.color = android.graphics.Color.argb(rimAlpha, 1f, 1f, 1f)
         drawRoundRectStroke(canvas, rimRect, rimRadii, rimPaint)
     }
 
@@ -690,6 +788,19 @@ private class GlassRim(
                 }
             }
             drawIntoCanvas {
+                if (glowRound != null &&
+                    LiquidGlass.drawQweaRim(
+                        it.nativeCanvas,
+                        bounds,
+                        glowRound,
+                        glowRound,
+                        glowRound,
+                        glowRound,
+                        strength,
+                    )
+                ) {
+                    return@drawIntoCanvas
+                }
                 if (rimRound != null) {
                     it.nativeCanvas.drawRoundRect(
                         rimOffset,
