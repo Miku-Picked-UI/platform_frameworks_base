@@ -124,7 +124,7 @@ public final class LiquidGlass {
             + "  return half4(half3(col * cov), half(cov));\n"
             + "}\n";
 
-    private static final float DEFAULT_FALLOFF = 2.0f;
+    private static final float DEFAULT_FALLOFF = 0.0f;
     private static final float DEFAULT_DISPERSION = 0.10f;
     private static final float DEFAULT_LIGHT_X = 0.866f;
     private static final float DEFAULT_LIGHT_Y = 0.5f;
@@ -181,9 +181,7 @@ public final class LiquidGlass {
         float bevelEff = mMinDim > 0f
                 ? Math.max(Math.min(mBevel, mMinDim * 0.30f), 2f)
                 : Math.max(mBevel, 2f);
-        float refractEff = mMinDim > 0f
-                ? Math.min(Math.min(mRefract, 22f), mMinDim * 0.16f)
-                : Math.min(mRefract, 22f);
+        float refractEff = Math.min(Math.min(mRefract, 15f), bevelEff * 0.40f);
         float rimBandMax = mMinDim > 0f
                 ? Math.max(Math.min(RIM_BAND_MAX_PX, mMinDim * 0.05f), 2f)
                 : RIM_BAND_MAX_PX;

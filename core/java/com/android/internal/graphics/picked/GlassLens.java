@@ -24,10 +24,10 @@ import android.graphics.RuntimeShader;
  */
 final class GlassLens {
 
-    // QWEA0/Liquid-Glass-Android (v2.0) defaults.
-    private static final float BEVEL_WIDTH_PX = 40f;
-    private static final float REFRACT_HEIGHT_PX = 22f;
-    private static final float FALLOFF = 2.0f;
+    // Monotonic quadratic bevel lens defaults (zero edge folding).
+    private static final float BEVEL_WIDTH_PX = 38f;
+    private static final float REFRACT_HEIGHT_PX = 15f;
+    private static final float FALLOFF = 0.0f;
     private static final float DISPERSION = 0.10f;
     private static final float SATURATION = 1.40f;
     private static final float RIM_BAND_MAX_PX = 6.0f;
@@ -148,7 +148,7 @@ final class GlassLens {
         float minDim = Math.min(width, height);
         float r = Math.min(radius, minDim / 2f);
         float bevelEff = Math.max(Math.min(BEVEL_WIDTH_PX, minDim * 0.30f), 2f);
-        float refractCap = 0.16f * minDim * Math.min(1f, minDim / ADAPTIVE_REF_PX);
+        float refractCap = 0.40f * bevelEff;
         float refractEff = Math.min(REFRACT_HEIGHT_PX * mRefraction, refractCap);
         float rimBandMax = Math.max(Math.min(RIM_BAND_MAX_PX, minDim * 0.05f), 2f);
 
