@@ -21,6 +21,11 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Point
 import android.os.Handler
+import android.os.UserHandle
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.provider.Settings
 import android.util.Log
 import android.util.MathUtils
 import android.view.Gravity
@@ -77,6 +82,22 @@ private const val POP_ON_COMMITTED_VELOCITY = 3f
 private const val POP_ON_ENTRY_TO_ACTIVE_VELOCITY = 4.5f
 private const val POP_ON_INACTIVE_TO_ACTIVE_VELOCITY = 4.7f
 private const val POP_ON_INACTIVE_VELOCITY = -1.5f
+
+// Water back arrow haptics: stronger liquid pop-out + subtle pull ticks when dragging out,
+// a lighter crisp tap when coming out fast, and a soft suck-back pulse when going back in.
+private const val WATER_FAST_SWIPE_VELOCITY_PX_PER_MS = 0.85f
+private const val WATER_ENTRY_TICK_COOLDOWN_MS = 28L
+private const val WATER_ACTIVE_TICK_COOLDOWN_MS = 40L
+private const val WATER_ACTIVE_TICK_POST_POP_DELAY_MS = 55L
+private const val WATER_RETRACT_DEBOUNCE_MS = 100L
+private const val WATER_COMMIT_RETRACT_MIN_HOLD_MS = 90L
+private val WATER_ENTRY_TICK_STEPS = floatArrayOf(0.32f, 0.65f, 0.90f)
+private val WATER_ACTIVE_TICK_STEPS = floatArrayOf(0.35f, 0.72f)
+private val WATER_HAPTIC_ATTRIBUTES =
+    VibrationAttributes.Builder()
+        .setUsage(VibrationAttributes.USAGE_TOUCH)
+        .setFlags(VibrationAttributes.FLAG_PIPELINED_EFFECT)
+        .build()
 
 private const val DEBUG = false
 
@@ -156,6 +177,72 @@ constructor(
 
     // Distance in pixels a drag can be considered for a fling event
     private var minFlingDistance = 0
+
+    // Per-gesture state for water back arrow haptics
+    private var waterHapticSettingEnabled = true
+    private var waterEntryTickIndex = 0
+    private var waterActiveTickIndex = 0
+    private var lastWaterDragTickTime = 0L
+    private var lastWaterPopOutTime = 0L
+    private var lastWaterRetractTime = 0L
+
+    private val waterPrimitivesSupported: Boolean by lazy {
+        val vibrator = mView.context.getSystemService(Vibrator::class.java)
+        vibrator != null &&
+            vibrator.areAllPrimitivesSupported(
+                VibrationEffect.Composition.PRIMITIVE_CLICK,
+                VibrationEffect.Composition.PRIMITIVE_THUD,
+                VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
+                VibrationEffect.Composition.PRIMITIVE_QUICK_FALL,
+                VibrationEffect.Composition.PRIMITIVE_TICK,
+                VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
+            )
+    }
+
+    private val waterPopOutSlowEffect: VibrationEffect by lazy {
+        VibrationEffect.startComposition()
+            .addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.60f, 0)
+            .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 10)
+            .addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 0.52f, 16)
+            .compose()
+    }
+
+    private val waterPopOutFastEffect: VibrationEffect by lazy {
+        VibrationEffect.startComposition()
+            .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.44f, 0)
+            .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.64f, 6)
+            .compose()
+    }
+
+    private val waterRetractStrongEffect: VibrationEffect by lazy {
+        VibrationEffect.startComposition()
+            .addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_FALL, 0.58f, 0)
+            .addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 0.42f, 8)
+            .compose()
+    }
+
+    private val waterRetractSoftEffect: VibrationEffect by lazy {
+        VibrationEffect.startComposition()
+            .addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_FALL, 0.44f, 0)
+            .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.32f, 8)
+            .compose()
+    }
+
+    private val waterEntryTickEffects: Array<VibrationEffect> by lazy {
+        arrayOf(0.28f, 0.40f, 0.52f).map { scale ->
+            VibrationEffect.startComposition()
+                .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, scale, 0)
+                .compose()
+        }.toTypedArray()
+    }
+
+    private val waterActiveTickEffects: Array<VibrationEffect> by lazy {
+        arrayOf(0.30f, 0.42f).map { scale ->
+            VibrationEffect.startComposition()
+                .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, scale, 0)
+                .compose()
+        }.toTypedArray()
+    }
 
     internal val failsafeRunnable = Runnable { onFailsafe() }
 
@@ -480,11 +567,17 @@ constructor(
                 else -> null
             }
 
-        gestureProgress?.let {
+        gestureProgress?.let { progress ->
             when (currentState) {
-                GestureState.ACTIVE -> stretchActiveBackIndicator(gestureProgress)
-                GestureState.ENTRY -> stretchEntryBackIndicator(gestureProgress)
-                GestureState.INACTIVE -> stretchInactiveBackIndicator(gestureProgress)
+                GestureState.ACTIVE -> {
+                    stretchActiveBackIndicator(progress)
+                    maybePlayWaterDragTick(progress, xDelta, isActive = true)
+                }
+                GestureState.ENTRY -> {
+                    stretchEntryBackIndicator(progress)
+                    maybePlayWaterDragTick(progress, xDelta, isActive = false)
+                }
+                GestureState.INACTIVE -> stretchInactiveBackIndicator(progress)
                 else -> {}
             }
         }
@@ -900,14 +993,19 @@ constructor(
             GestureState.ENTRY -> {
                 mView.isVisible = true
                 mView.onGestureEntry()
+                resetWaterHapticState()
 
                 updateRestingArrowDimens()
                 gestureEntryTime = systemClock.uptimeMillis()
             }
             GestureState.ACTIVE -> {
                 previousXTranslationOnActiveOffset = previousXTranslation
+                waterActiveTickIndex = 0
                 updateRestingArrowDimens()
-                performActivatedHapticFeedback()
+                performActivatedHapticFeedback(
+                    isFastSwipe =
+                        currentOutwardVelocityPxPerMs() >= WATER_FAST_SWIPE_VELOCITY_PX_PER_MS
+                )
                 val popVelocity =
                     if (previousState == GestureState.INACTIVE) {
                         POP_ON_INACTIVE_TO_ACTIVE_VELOCITY
@@ -936,7 +1034,7 @@ constructor(
                 // are instances where a fling to trigger back occurs while not in that state.
                 // (e.g. A fling is detected before crossing the trigger threshold.)
                 if (previousState != GestureState.ACTIVE) {
-                    performActivatedHapticFeedback()
+                    performActivatedHapticFeedback(isFastSwipe = true)
                 }
                 mainHandler.postDelayed(POP_ON_FLING_DELAY) {
                     mView.popScale(POP_ON_FLING_VELOCITY)
@@ -960,6 +1058,13 @@ constructor(
                         MIN_DURATION_COMMITTED_AFTER_FLING_ANIMATION,
                     )
                 } else {
+                    if (
+                        previousState == GestureState.ACTIVE &&
+                            systemClock.uptimeMillis() - lastWaterPopOutTime >=
+                                WATER_COMMIT_RETRACT_MIN_HOLD_MS
+                    ) {
+                        performWaterRetractHapticFeedback(strong = false)
+                    }
                     mView.popScale(POP_ON_COMMITTED_VELOCITY)
                     mainHandler.postDelayed(
                         onAlphaEndSetGoneStateListener.runnable,
@@ -968,6 +1073,13 @@ constructor(
                 }
             }
             GestureState.CANCELLED -> {
+                if (
+                    previousState == GestureState.ENTRY ||
+                        previousState == GestureState.INACTIVE ||
+                        previousState == GestureState.ACTIVE
+                ) {
+                    performWaterRetractHapticFeedback(strong = false)
+                }
                 val delay = max(0, MIN_DURATION_CANCELLED_ANIMATION - elapsedTimeSinceEntry)
                 playWithBackgroundWidthAnimation(onEndSetGoneStateListener, delay)
 
@@ -978,14 +1090,123 @@ constructor(
         }
     }
 
+    private fun resetWaterHapticState() {
+        waterEntryTickIndex = 0
+        waterActiveTickIndex = 0
+        lastWaterDragTickTime = 0L
+        lastWaterPopOutTime = 0L
+        lastWaterRetractTime = 0L
+        waterHapticSettingEnabled =
+            if (mView.waterEnabled) {
+                Settings.System.getIntForUser(
+                    mView.context.contentResolver,
+                    Settings.System.HAPTIC_FEEDBACK_ENABLED,
+                    1,
+                    UserHandle.USER_CURRENT,
+                ) != 0
+            } else {
+                false
+            }
+    }
+
+    private fun isWaterHapticsEnabled(): Boolean {
+        return mView.waterEnabled &&
+            waterHapticSettingEnabled &&
+            mView.isHapticFeedbackEnabled &&
+            vibratorHelper.hasVibrator()
+    }
+
+    private fun currentOutwardVelocityPxPerMs(): Float {
+        return velocityTracker?.run {
+            computeCurrentVelocity(PX_PER_MS)
+            val outward = if (mView.isLeftPanel) xVelocity else -xVelocity
+            max(0f, outward)
+        } ?: 0f
+    }
+
+    private fun maybePlayWaterDragTick(progress: Float, xDelta: Float, isActive: Boolean) {
+        if (!isWaterHapticsEnabled() || !waterPrimitivesSupported || xDelta <= 0f) return
+        val now = systemClock.uptimeMillis()
+        if (isActive) {
+            if (
+                waterActiveTickIndex >= WATER_ACTIVE_TICK_STEPS.size ||
+                    now - lastWaterPopOutTime < WATER_ACTIVE_TICK_POST_POP_DELAY_MS ||
+                    now - lastWaterDragTickTime < WATER_ACTIVE_TICK_COOLDOWN_MS
+            ) {
+                return
+            }
+            if (progress >= WATER_ACTIVE_TICK_STEPS[waterActiveTickIndex]) {
+                vibratorHelper.vibrate(
+                    waterActiveTickEffects[waterActiveTickIndex],
+                    WATER_HAPTIC_ATTRIBUTES,
+                )
+                waterActiveTickIndex++
+                lastWaterDragTickTime = now
+            }
+        } else {
+            if (
+                waterEntryTickIndex >= WATER_ENTRY_TICK_STEPS.size ||
+                    now - lastWaterDragTickTime < WATER_ENTRY_TICK_COOLDOWN_MS ||
+                    currentOutwardVelocityPxPerMs() >= WATER_FAST_SWIPE_VELOCITY_PX_PER_MS
+            ) {
+                return
+            }
+            if (progress >= WATER_ENTRY_TICK_STEPS[waterEntryTickIndex]) {
+                vibratorHelper.vibrate(
+                    waterEntryTickEffects[waterEntryTickIndex],
+                    WATER_HAPTIC_ATTRIBUTES,
+                )
+                waterEntryTickIndex++
+                lastWaterDragTickTime = now
+            }
+        }
+    }
+
+    private fun performWaterRetractHapticFeedback(strong: Boolean) {
+        if (!isWaterHapticsEnabled()) return
+        val now = systemClock.uptimeMillis()
+        if (now - lastWaterRetractTime < WATER_RETRACT_DEBOUNCE_MS) return
+        val effect =
+            if (waterPrimitivesSupported) {
+                if (strong) waterRetractStrongEffect else waterRetractSoftEffect
+            } else {
+                VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
+            }
+        vibratorHelper.vibrate(effect, WATER_HAPTIC_ATTRIBUTES)
+        lastWaterRetractTime = now
+    }
+
     private fun performDeactivatedHapticFeedback() {
+        if (mView.waterEnabled) {
+            performWaterRetractHapticFeedback(strong = true)
+            return
+        }
         vibratorHelper.performHapticFeedback(
             mView,
             HapticFeedbackConstants.GESTURE_THRESHOLD_DEACTIVATE,
         )
     }
 
-    private fun performActivatedHapticFeedback() {
+    private fun performActivatedHapticFeedback(isFastSwipe: Boolean = false) {
+        if (mView.waterEnabled) {
+            if (isWaterHapticsEnabled()) {
+                val effect =
+                    if (waterPrimitivesSupported) {
+                        if (isFastSwipe) waterPopOutFastEffect else waterPopOutSlowEffect
+                    } else {
+                        VibrationEffect.createPredefined(
+                            if (isFastSwipe) {
+                                VibrationEffect.EFFECT_TICK
+                            } else {
+                                VibrationEffect.EFFECT_HEAVY_CLICK
+                            }
+                        )
+                    }
+                vibratorHelper.vibrate(effect, WATER_HAPTIC_ATTRIBUTES)
+                lastWaterPopOutTime = systemClock.uptimeMillis()
+            }
+            return
+        }
         vibratorHelper.performHapticFeedback(
             mView,
             HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE,
