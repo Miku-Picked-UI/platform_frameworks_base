@@ -23,10 +23,15 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Path.Direction;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.os.Trace;
 import android.service.notification.StatusBarNotification;
 import android.util.ArrayMap;
@@ -36,6 +41,7 @@ import android.view.LayoutInflater;
 import android.view.NotificationHeaderView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewRootImpl;
 import android.widget.RemoteViews;
 import android.widget.TextView;
 
@@ -44,12 +50,15 @@ import androidx.annotation.Nullable;
 import androidx.compose.ui.platform.ComposeView;
 
 import com.android.internal.annotations.VisibleForTesting;
+import com.android.internal.graphics.drawable.BackgroundBlurDrawable;
 import com.android.internal.widget.NotificationExpandButton;
 import com.android.systemui.Flags;
+import com.android.systemui.qs.shared.style.LiquidGlass;
 import com.android.systemui.res.R;
 import com.android.systemui.scene.shared.flag.SceneContainerFlag;
 import com.android.systemui.statusbar.CrossFadeHelper;
 import com.android.systemui.statusbar.NotificationGroupingUtil;
+import com.android.systemui.statusbar.ShadeBlur;
 import com.android.systemui.statusbar.notification.FeedbackIcon;
 import com.android.systemui.statusbar.notification.NotificationFadeAware;
 import com.android.systemui.statusbar.notification.NotificationUtils;
@@ -149,6 +158,13 @@ public class NotificationChildrenContainer extends ViewGroup
     private ViewGroup mCurrentHeader;
     private Path mChildClipPath = null;
     private final Path mHeaderPath = new Path();
+    private static final int HEADER_GLASS_BLUR_RADIUS = 90;
+    private static final float[] DEFAULT_HEADER_RADII = new float[8];
+    @Nullable private BackgroundBlurDrawable mHeaderGlassBlur;
+    private final RectF mHeaderGlassRect = new RectF();
+    private final Path mHeaderGlassPath = new Path();
+    private final Paint mHeaderGlassPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private boolean mHeaderExpanded;
     private boolean mShowGroupCountInExpander;
     private boolean mShowDividersWhenExpanded;
     private boolean mHideDividersDuringExpand;
@@ -496,6 +512,7 @@ public class NotificationChildrenContainer extends ViewGroup
     }
 
     private void removeGroupHeader() {
+        clearHeaderGlassBlur();
         if (mGroupHeader == null) {
             return;
         }
@@ -576,6 +593,9 @@ public class NotificationChildrenContainer extends ViewGroup
         resetHeaderVisibilityIfNeeded(mGroupHeader, calculateDesiredHeader());
         updateHeaderVisibility(false /* animate */);
         updateChildrenAppearance();
+        if (mHeaderExpanded) {
+            updateHeaderForExpansion(true);
+        }
 
         Trace.endSection();
     }
@@ -1487,23 +1507,135 @@ public class NotificationChildrenContainer extends ViewGroup
      * @param expanded whether the group is expanded.
      */
     public void updateHeaderForExpansion(boolean expanded) {
+        mHeaderExpanded = expanded;
+        if (!expanded) {
+            hideHeaderGlassBlur();
+        }
         if (mGroupHeader != null) {
             if (expanded) {
-                ColorDrawable cd = new ColorDrawable();
-                cd.setColor(mContainingNotification.calculateBgColor());
-                mGroupHeader.setHeaderBackgroundDrawable(cd);
+                mGroupHeader.setHeaderBackgroundDrawable(createExpandedHeaderBackground());
             } else {
                 mGroupHeader.setHeaderBackgroundDrawable(null);
             }
         }
         if (mBundleHeaderViewModel != null) {
             if (expanded) {
-                ColorDrawable cd = new ColorDrawable();
-                cd.setColor(mContainingNotification.calculateBgColor());
-                mBundleHeaderViewModel.setBackgroundDrawable(cd);
+                mBundleHeaderViewModel.setBackgroundDrawable(createExpandedHeaderBackground());
             } else {
                 mBundleHeaderViewModel.setBackgroundDrawable(null);
             }
+        }
+    }
+
+    private Drawable createExpandedHeaderBackground() {
+        final int bgColor = mContainingNotification.calculateBgColor();
+        if (!LiquidGlass.isEnabled(getContext())) {
+            ColorDrawable cd = new ColorDrawable();
+            cd.setColor(bgColor);
+            return cd;
+        }
+        final int fillColor = mContainingNotification.isDefaultBackgroundColor(bgColor)
+                ? LiquidGlass.lockscreenSurface() : bgColor;
+        return new HeaderGlassDrawable(fillColor);
+    }
+
+    private void hideHeaderGlassBlur() {
+        if (mHeaderGlassBlur != null) {
+            mHeaderGlassBlur.setVisible(false, false);
+        }
+    }
+
+    private void clearHeaderGlassBlur() {
+        if (mHeaderGlassBlur != null) {
+            mHeaderGlassBlur.setVisible(false, false);
+            mHeaderGlassBlur = null;
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        clearHeaderGlassBlur();
+    }
+
+    private final class HeaderGlassDrawable extends Drawable {
+        private final int mFillColor;
+        private int mAlpha = 255;
+
+        HeaderGlassDrawable(int fillColor) {
+            mFillColor = fillColor;
+        }
+
+        @Override
+        public void draw(@NonNull Canvas canvas) {
+            Rect bounds = getBounds();
+            if (bounds.isEmpty() || mAlpha == 0) {
+                hideHeaderGlassBlur();
+                return;
+            }
+            Roundable roundable = getRoundableHeaderWrapper();
+            float[] radii = (roundable != null) ? roundable.getUpdatedRadii() : DEFAULT_HEADER_RADII;
+            if (LiquidGlass.isEnabled(getContext())) {
+                final int glassRadius = ShadeBlur.glassRegionRadius(HEADER_GLASS_BLUR_RADIUS);
+                if (glassRadius > 0) {
+                    if (mHeaderGlassBlur == null) {
+                        ViewRootImpl viewRoot = getViewRootImpl();
+                        if (viewRoot != null) {
+                            mHeaderGlassBlur = viewRoot.createBackgroundBlurDrawable();
+                            mHeaderGlassBlur.setXfermode(null);
+                            mHeaderGlassBlur.setColor(0);
+                        }
+                    }
+                    if (mHeaderGlassBlur != null) {
+                        mHeaderGlassBlur.setVisible(true, false);
+                        mHeaderGlassBlur.setBlurRadius(glassRadius);
+                        mHeaderGlassBlur.setCornerRadius(
+                                radii[0], radii[2], radii[6], radii[4]);
+                        mHeaderGlassBlur.setAlpha(mAlpha);
+                        mHeaderGlassBlur.setBounds(
+                                bounds.left, bounds.top, bounds.right, bounds.bottom);
+                        mHeaderGlassBlur.draw(canvas);
+                    }
+                } else {
+                    hideHeaderGlassBlur();
+                }
+            } else {
+                hideHeaderGlassBlur();
+            }
+
+            mHeaderGlassRect.set(bounds);
+            mHeaderGlassPath.reset();
+            mHeaderGlassPath.addRoundRect(mHeaderGlassRect, radii, Direction.CW);
+            mHeaderGlassPaint.setColor(mFillColor);
+            if (mAlpha < 255) {
+                mHeaderGlassPaint.setAlpha((mHeaderGlassPaint.getAlpha() * mAlpha) / 255);
+            }
+            canvas.drawPath(mHeaderGlassPath, mHeaderGlassPaint);
+
+            if (LiquidGlass.isEnabled(getContext())
+                    && !LiquidGlass.INSTANCE.cosStyle(getContext()).getValue()) {
+                LiquidGlass.drawRim(canvas, mHeaderGlassRect, radii,
+                        getResources().getDisplayMetrics().density);
+            }
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            if (mAlpha != alpha) {
+                mAlpha = alpha;
+                invalidateSelf();
+            }
+        }
+
+        @Override
+        public void setColorFilter(@Nullable ColorFilter colorFilter) {
+            mHeaderGlassPaint.setColorFilter(colorFilter);
+            invalidateSelf();
+        }
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
         }
     }
 

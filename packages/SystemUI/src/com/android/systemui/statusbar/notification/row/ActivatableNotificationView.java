@@ -182,6 +182,11 @@ public abstract class ActivatableNotificationView extends ExpandableOutlineView 
         return mNormalColor;
     }
 
+    /** Returns true when {@code color} is one of the default (non-custom) row surface colors. */
+    public boolean isDefaultBackgroundColor(int color) {
+        return color == mNormalColor || color == mOpaqueColor || color == NO_COLOR;
+    }
+
     /**
      * @param width The actual width to apply to the background view.
      */
