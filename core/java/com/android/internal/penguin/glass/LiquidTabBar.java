@@ -67,6 +67,7 @@ final class LiquidTabBar implements ViewTreeObserver.OnPreDrawListener,
     private final RectF mCapsule = new RectF();
     private final Rect mTmp = new Rect();
     private ViewGroup mItems;
+    private View mHiddenDivider;
     private int mSelected = -1;
     private int mItemCount;
     private boolean mDark;
@@ -91,10 +92,31 @@ final class LiquidTabBar implements ViewTreeObserver.OnPreDrawListener,
         bar.setForeground(mLens);
         bar.setElevation(0f);
         bar.setOutlineProvider(null);
+        bar.setClipToPadding(false);
+        if (bar.getParent() instanceof ViewGroup parent) {
+            parent.setClipChildren(false);
+            hideAdjacentDivider(parent, bar);
+        }
         bar.addOnLayoutChangeListener(this);
         bar.getViewTreeObserver().addOnPreDrawListener(this);
         restyleMaterialItems();
         relayout();
+    }
+
+    private void hideAdjacentDivider(ViewGroup parent, ViewGroup bar) {
+        int maxDividerH = Math.round(3f * mDensity);
+        for (int i = 0; i < parent.getChildCount(); i++) {
+            View sibling = parent.getChildAt(i);
+            if (sibling == bar || sibling.getVisibility() != View.VISIBLE) continue;
+            int sh = sibling.getHeight();
+            if (sh > 0 && sh <= maxDividerH
+                    && sibling.getWidth() >= bar.getWidth() * 0.85f
+                    && Math.abs(sibling.getBottom() - bar.getTop()) <= maxDividerH) {
+                sibling.setVisibility(View.INVISIBLE);
+                mHiddenDivider = sibling;
+                return;
+            }
+        }
     }
 
     void remove() {
@@ -109,6 +131,10 @@ final class LiquidTabBar implements ViewTreeObserver.OnPreDrawListener,
         LiquidGlass.removeFrom(mBar);
         setAddedPadding(0);
         restoreItemsInset();
+        if (mHiddenDivider != null) {
+            mHiddenDivider.setVisibility(View.VISIBLE);
+            mHiddenDivider = null;
+        }
         mBar.setBackground(mOriginalBackground);
         mBar.setElevation(mOriginalElevation);
         mBar.setOutlineProvider(mOriginalOutline);
@@ -279,7 +305,7 @@ final class LiquidTabBar implements ViewTreeObserver.OnPreDrawListener,
         return null;
     }
 
-    private static boolean isSelected(View v, int depth) {
+    static boolean isSelectedView(View v, int depth) {
         if (v.isSelected() || v.isActivated()) return true;
         if (v instanceof Checkable c && c.isChecked()) return true;
         for (int state : v.getDrawableState()) {
@@ -289,7 +315,7 @@ final class LiquidTabBar implements ViewTreeObserver.OnPreDrawListener,
         }
         if (depth > 0 && v instanceof ViewGroup g) {
             for (int i = 0; i < g.getChildCount(); i++) {
-                if (isSelected(g.getChildAt(i), depth - 1)) return true;
+                if (isSelectedView(g.getChildAt(i), depth - 1)) return true;
             }
         }
         return false;
@@ -305,7 +331,7 @@ final class LiquidTabBar implements ViewTreeObserver.OnPreDrawListener,
         for (int i = 0; i < mItems.getChildCount(); i++) {
             View child = mItems.getChildAt(i);
             if (child.getVisibility() != View.VISIBLE || child.getWidth() == 0) continue;
-            if (selected < 0 && isSelected(child, 2)) selected = count;
+            if (selected < 0 && isSelectedView(child, 2)) selected = count;
             count++;
         }
         mItemCount = count;
@@ -338,7 +364,11 @@ final class LiquidTabBar implements ViewTreeObserver.OnPreDrawListener,
         float x = ev.getX();
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                if (!mCapsule.contains(x, ev.getY()) || mSelected < 0 || mItemCount < 2) return;
+                if (!mCapsule.contains(x, ev.getY()) || mItemCount < 2) return;
+                if (mSelected < 0) {
+                    mSelected = Math.round(indexAt(x));
+                    mMotion.snapTo(mSelected);
+                }
                 mDragging = true;
                 mMoved = false;
                 mDownX = x;
@@ -369,6 +399,9 @@ final class LiquidTabBar implements ViewTreeObserver.OnPreDrawListener,
                 if (up && mMoved && target != mSelected) {
                     View tab = tabAt(target);
                     if (tab != null) tab.performClick();
+                    mSelected = target;
+                } else if (up && !mMoved) {
+                    mSelected = target;
                 } else if (!up || mMoved) {
                     target = mSelected;
                 }

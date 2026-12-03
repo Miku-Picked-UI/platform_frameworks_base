@@ -120,7 +120,10 @@ final class ComposeTabBar {
                         provider.performAction(mTabIds[index],
                                 AccessibilityNodeInfo.ACTION_CLICK, null);
                     }
-                    if (mSelected >= 0 && index != mSelected) {
+                    if (mSelected < 0) {
+                        mSelected = index;
+                        mMotion.snapTo(index);
+                    } else if (index != mSelected) {
                         mSelected = index;
                         mMotion.animateToValue(index);
                     }
@@ -176,7 +179,7 @@ final class ComposeTabBar {
         mMask.invalidateSelf();
     }
 
-    static ComposeTabBar find(View view, boolean floatOver) {
+    static ComposeTabBar find(View view, boolean floatOver, boolean forced, int bottomInset) {
         AccessibilityNodeProvider provider = view.getAccessibilityNodeProvider();
         if (provider == null || view.getWidth() == 0) return null;
         AccessibilityNodeInfo root =
@@ -187,40 +190,49 @@ final class ComposeTabBar {
         int[] found = {AccessibilityNodeProvider.HOST_VIEW_ID};
         Rect bar = new Rect();
         java.util.ArrayList<Integer> tabs = new java.util.ArrayList<>();
-        if (!search(view, provider, root, density, budget, found, bar, tabs)) return null;
+        if (!search(view, provider, root, density, forced, bottomInset, budget, found, bar, tabs)) {
+            return null;
+        }
         int[] tabIds = new int[tabs.size()];
         for (int i = 0; i < tabIds.length; i++) tabIds[i] = tabs.get(i);
         return new ComposeTabBar(view, found[0], bar, tabIds, floatOver);
     }
 
     private static boolean search(View view, AccessibilityNodeProvider provider,
-            AccessibilityNodeInfo node, float density, int[] budget, int[] found, Rect bar,
-            java.util.ArrayList<Integer> tabs) {
+            AccessibilityNodeInfo node, float density, boolean forced, int bottomInset,
+            int[] budget, int[] found, Rect bar, java.util.ArrayList<Integer> tabs) {
+        int minBottom = view.getHeight() - bottomInset - Math.round((forced ? 56f : 36f) * density);
         for (int i = 0; i < node.getChildCount() && budget[0] > 0; i++) {
             int id = AccessibilityNodeInfo.getVirtualDescendantId(node.getChildId(i));
             AccessibilityNodeInfo child = provider.createAccessibilityNodeInfo(id);
             budget[0]--;
             if (child == null || !child.isVisibleToUser()) continue;
             Rect r = boundsInView(view, child);
-            if (r.bottom < view.getHeight() - 56 * density) continue;
-            if (isBar(view, provider, child, r, density, tabs)) {
+            if (r.bottom < minBottom) continue;
+            if (isBar(view, provider, child, r, density, forced, bottomInset, tabs)) {
                 found[0] = id;
                 bar.set(r);
                 return true;
             }
-            if (search(view, provider, child, density, budget, found, bar, tabs)) return true;
+            if (search(view, provider, child, density, forced, bottomInset, budget, found, bar,
+                    tabs)) {
+                return true;
+            }
         }
         return false;
     }
 
     private static boolean isBar(View view, AccessibilityNodeProvider provider,
-            AccessibilityNodeInfo node, Rect r, float density, java.util.ArrayList<Integer> tabs) {
+            AccessibilityNodeInfo node, Rect r, float density, boolean forced, int bottomInset,
+            java.util.ArrayList<Integer> tabs) {
         tabs.clear();
         int w = view.getWidth();
-        if (r.width() < w * 0.9f || r.height() < 40 * density || r.height() > 160 * density) {
+        float minWidthFrac = forced ? 0.78f : 0.88f;
+        if (r.width() < w * minWidthFrac || r.height() < 38 * density || r.height() > 160 * density) {
             return false;
         }
-        if (r.bottom < view.getHeight() - 120 * density) return false;
+        int minBottom = view.getHeight() - bottomInset - Math.round((forced ? 64f : 44f) * density);
+        if (r.bottom < minBottom) return false;
         int selected = 0;
         int lastRight = Integer.MIN_VALUE / 2;
         for (int i = 0; i < node.getChildCount(); i++) {
@@ -229,7 +241,7 @@ final class ComposeTabBar {
             if (child == null || !child.isVisibleToUser()) continue;
             Rect c = boundsInView(view, child);
             if (!(child.isClickable() || child.isSelected()) || c.width() < w * 0.12f
-                    || c.height() < r.height() * 0.6f) {
+                    || c.height() < r.height() * 0.55f) {
                 continue;
             }
             if (c.left < lastRight - 2) return false;
@@ -237,7 +249,7 @@ final class ComposeTabBar {
             tabs.add(id);
             if (child.isSelected()) selected++;
         }
-        return tabs.size() >= 2 && tabs.size() <= 6 && selected == 1;
+        return tabs.size() >= 2 && tabs.size() <= 6 && (selected == 1 || (forced && selected <= 1));
     }
 
     private static final int[] sLocation = new int[2];

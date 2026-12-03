@@ -37,7 +37,6 @@ import com.android.internal.dynamicanimation.animation.SpringAnimation;
 import com.android.internal.dynamicanimation.animation.SpringForce;
 import com.android.internal.graphics.drawable.BackgroundBlurDrawable;
 
-import java.util.Arrays;
 import java.util.WeakHashMap;
 
 /**
@@ -73,19 +72,28 @@ public final class LiquidButtons {
     public static LiquidButtons create(Context context) {
         if (Process.myUid() < Process.FIRST_APPLICATION_UID) return null;
         try {
+            final String pkg = context.getPackageName();
+            if (LiquidTabBars.isProtectedApp(pkg)) return null;
             if (Settings.Secure.getInt(context.getContentResolver(), SETTING_ENABLED, 0) == 0) {
                 return null;
             }
-            final String list =
-                    Settings.Secure.getString(context.getContentResolver(), SETTING_EXCLUDED);
-            if (list != null
-                    && Arrays.asList(list.split(",")).contains(context.getPackageName())) {
+            if (listed(context, SETTING_EXCLUDED, pkg)
+                    || listed(context, LiquidTabBars.SETTING_EXCLUDED, pkg)) {
                 return null;
             }
             return new LiquidButtons(context);
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    private static boolean listed(Context context, String key, String pkg) {
+        final String list = Settings.Secure.getString(context.getContentResolver(), key);
+        if (list == null || list.isEmpty()) return false;
+        for (String item : list.split(",")) {
+            if (pkg.equals(item.trim())) return true;
+        }
+        return false;
     }
 
     /** Called after the window laid out; restyles new buttons, at most every 400 ms. */
