@@ -24120,8 +24120,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
                     mPrivateFlags4 |= PFLAG4_HAS_DRAWN;
 
                     // Fast path for layouts with no backgrounds
-                    if ((mPrivateFlags & PFLAG_SKIP_DRAW) == PFLAG_SKIP_DRAW
-                            && mPickedDrawDecoration == null) {
+                    if ((mPrivateFlags & PFLAG_SKIP_DRAW) == PFLAG_SKIP_DRAW) {
                         dispatchDraw(canvas);
                         drawAutofilledHighlight(canvas);
                         if (mOverlay != null && !mOverlay.isEmpty()) {
@@ -24534,8 +24533,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
         }
 
         // Fast path for layouts with no backgrounds
-        if ((mPrivateFlags & PFLAG_SKIP_DRAW) == PFLAG_SKIP_DRAW
-                && mPickedDrawDecoration == null) {
+        if ((mPrivateFlags & PFLAG_SKIP_DRAW) == PFLAG_SKIP_DRAW) {
             mPrivateFlags &= ~PFLAG_DIRTY_MASK;
             dispatchDraw(canvas);
             drawAutofilledHighlight(canvas);
@@ -24595,8 +24593,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
             mPrivateFlags &= ~PFLAG_DIRTY_MASK;
 
             // Fast path for layouts with no backgrounds
-            if ((mPrivateFlags & PFLAG_SKIP_DRAW) == PFLAG_SKIP_DRAW
-                    && mPickedDrawDecoration == null) {
+            if ((mPrivateFlags & PFLAG_SKIP_DRAW) == PFLAG_SKIP_DRAW) {
                 dispatchDraw(canvas);
                 drawAutofilledHighlight(canvas);
                 if (mOverlay != null && !mOverlay.isEmpty()) {
@@ -25155,8 +25152,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
                 ((RecordingCanvas) canvas).drawRenderNode(renderNode);
             } else {
                 // Fast path for layouts with no backgrounds
-                if ((mPrivateFlags & PFLAG_SKIP_DRAW) == PFLAG_SKIP_DRAW
-                        && mPickedDrawDecoration == null) {
+                if ((mPrivateFlags & PFLAG_SKIP_DRAW) == PFLAG_SKIP_DRAW) {
                     mPrivateFlags &= ~PFLAG_DIRTY_MASK;
                     dispatchDraw(canvas);
                 } else {
@@ -25269,7 +25265,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
         }
         final int token = decoration.onPreDraw(this, canvas);
         if ((token & PickedDrawDecoration.SKIP_DRAW) == 0) {
-            drawUndecorated(canvas, (token & PickedDrawDecoration.SKIP_BACKGROUND) == 0);
+            drawUndecorated(canvas);
         } else {
             // The decoration drew the view itself (a Glass Layer slider).
             mPrivateFlags = (mPrivateFlags & ~PFLAG_DIRTY_MASK) | PFLAG_DRAWN;
@@ -25285,8 +25281,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
     public interface PickedDrawDecoration {
         /** A token bit from {@link #onPreDraw}: the decoration drew the view, skip its own draw. */
         int SKIP_DRAW = 1 << 30;
-        /** A token bit from {@link #onPreDraw}: skip {@link #drawBackground} while keeping children. */
-        int SKIP_BACKGROUND = 1 << 29;
 
         /** Called before the background; returns a token handed to {@link #onPostDraw}. */
         int onPreDraw(@NonNull View view, @NonNull Canvas canvas);
@@ -25326,10 +25320,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
     }
 
     private void drawUndecorated(@NonNull Canvas canvas) {
-        drawUndecorated(canvas, true);
-    }
-
-    private void drawUndecorated(@NonNull Canvas canvas, boolean drawBg) {
         final int privateFlags = mPrivateFlags;
         mPrivateFlags = (privateFlags & ~PFLAG_DIRTY_MASK) | PFLAG_DRAWN;
 
@@ -25349,9 +25339,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
         // Step 1, draw the background, if needed
         int saveCount;
 
-        if (drawBg) {
-            drawBackground(canvas);
-        }
+        drawBackground(canvas);
 
         // skip step 2 & 5 if possible (common case)
         final int viewFlags = mViewFlags;
