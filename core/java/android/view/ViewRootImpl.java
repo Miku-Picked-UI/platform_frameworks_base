@@ -1512,6 +1512,8 @@ public final class ViewRootImpl implements ViewParent,
     private com.android.internal.penguin.glass.LiquidTabBars mLiquidTabBars;
     // [Miku-Picked UI] iOS 26 style Liquid Glass buttons in apps.
     private com.android.internal.penguin.glass.LiquidButtons mLiquidButtons;
+    // [Miku-Picked UI] Frosted glass backdrop for the default IME keyboard window.
+    private com.android.internal.penguin.glass.LiquidKeyboard mLiquidKeyboard;
 
     public void setView(View view, WindowManager.LayoutParams attrs, View panelParentView,
             int userId) {
@@ -1524,6 +1526,9 @@ public final class ViewRootImpl implements ViewParent,
                             com.android.internal.penguin.glass.LiquidTabBars.create(mContext);
                     mLiquidButtons =
                             com.android.internal.penguin.glass.LiquidButtons.create(mContext);
+                } else if (attrs.type == WindowManager.LayoutParams.TYPE_INPUT_METHOD) {
+                    mLiquidKeyboard =
+                            com.android.internal.penguin.glass.LiquidKeyboard.create(mContext);
                 }
 
                 mViewLayoutDirectionInitial = mView.getRawLayoutDirection();
@@ -4308,6 +4313,9 @@ public final class ViewRootImpl implements ViewParent,
             }
             if (mLiquidButtons != null) {
                 mLiquidButtons.onLayout(host);
+            }
+            if (mLiquidKeyboard != null) {
+                mLiquidKeyboard.onLayout(host);
             }
 
             // By this point all views have been sized and positioned
@@ -10320,6 +10328,10 @@ public final class ViewRootImpl implements ViewParent,
                 return;
             }
             mRemoved = true;
+            if (mLiquidKeyboard != null) {
+                mLiquidKeyboard.destroy();
+                mLiquidKeyboard = null;
+            }
             mOnBackInvokedDispatcher.detachFromWindow();
             removeVrrMessages();
 
