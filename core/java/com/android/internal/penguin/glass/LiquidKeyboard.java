@@ -283,6 +283,10 @@ public final class LiquidKeyboard {
     private boolean mDestroyed;
     private boolean mEnabled;
     private boolean mIsDefaultIme;
+    private volatile int mWindowFormat;
+    private Drawable mWindowBackground;
+    private int mNavBarColor;
+    private boolean mHasAddedFlag;
 
     private WeakReference<View> mHostRef;
     private WeakReference<View> mInputViewRef;
@@ -612,6 +616,29 @@ public final class LiquidKeyboard {
         mCurrentKeys.clear();
         mStyled.clear();
         mRowBand.clear();
+
+        // Restore the window-level changes made by makeWindowTranslucent so the
+        // keyboard goes back to its normal opaque state when liquid glass is disabled.
+        if (mImeWindowRef != null) {
+            Window w = mImeWindowRef.get();
+            try {
+                if (w.getDecorView() != null) w.getDecorView().setTag(TAG_WIN_INIT, null);
+                w.setFormat(mWindowFormat);
+                if (mWindowBackground != null) {
+                    w.setBackgroundDrawable(mWindowBackground);
+                } else {
+                    w.setBackgroundDrawable(new ColorDrawable(Color.WHITE));
+                }
+                w.setNavigationBarColor(mNavBarColor);
+                w.setNavigationBarDividerColor(Color.TRANSPARENT);
+                w.setNavigationBarContrastEnforced(false);
+                w.getDecorView().setBackground(mWindowBackground);
+                if (!mHasAddedFlag) {
+                    w.getAttributes().flags &= ~WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private void setBodyBlurVisible(boolean visible) {
@@ -926,24 +953,32 @@ public final class LiquidKeyboard {
         Window w = (ims != null && ims.getWindow() != null) ? ims.getWindow().getWindow() : null;
         if (w != null && w.getDecorView() == root.getRootView()) {
             mImeWindowRef = new WeakReference<>(w);
-            if (w.getDecorView().getTag(TAG_WIN_INIT) != null) return;
-            w.getDecorView().setTag(TAG_WIN_INIT, Boolean.TRUE);
-            try {
-                w.setFormat(PixelFormat.TRANSLUCENT);
-                w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-                WindowManager.LayoutParams a = w.getAttributes();
-                int fit = a.getFitInsetsTypes();
-                int nav = WindowInsets.Type.navigationBars();
-                if ((fit & nav) != 0) {
-                    a.setFitInsetsTypes(fit & ~nav);
-                    w.setAttributes(a);
+            boolean needInit = w.getDecorView().getTag(TAG_WIN_INIT) == null;
+            if (needInit) {
+                w.getDecorView().setTag(TAG_WIN_INIT, Boolean.TRUE);
+                // Save original state before applying liquid glass so we can fully restore it
+                mWindowFormat = w.getAttributes().format;
+                mWindowBackground = w.getDecorView() != null ? w.getDecorView().getBackground() : null;
+                mNavBarColor = w.getNavigationBarColor();
+                mHasAddedFlag = (w.getAttributes().flags
+                        & WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS) != 0;
+                try {
+                    w.setFormat(PixelFormat.TRANSLUCENT);
+                    w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+                    WindowManager.LayoutParams a = w.getAttributes();
+                    int fit = a.getFitInsetsTypes();
+                    int nav = WindowInsets.Type.navigationBars();
+                    if ((fit & nav) != 0) {
+                        a.setFitInsetsTypes(fit & ~nav);
+                        w.setAttributes(a);
+                    }
+                    w.setDecorFitsSystemWindows(false);
+                    w.setNavigationBarColor(Color.TRANSPARENT);
+                    w.setNavigationBarDividerColor(Color.TRANSPARENT);
+                    w.setNavigationBarContrastEnforced(false);
+                    w.getDecorView().setBackground(null);
+                } catch (Throwable ignored) {
                 }
-                w.setDecorFitsSystemWindows(false);
-                w.setNavigationBarColor(Color.TRANSPARENT);
-                w.setNavigationBarDividerColor(Color.TRANSPARENT);
-                w.setNavigationBarContrastEnforced(false);
-                w.getDecorView().setBackground(null);
-            } catch (Throwable ignored) {
             }
         } else {
             View r = root.getRootView();
@@ -2018,16 +2053,18 @@ public final class LiquidKeyboard {
         private final RectF slab = new RectF();
         private BackgroundBlurDrawable blur;
         private boolean blurTried;
+        private final Paint base = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint tint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint sheen = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private Paint frost;
         private final Path clip = new Path();
 
         BodyDrawable(View host, boolean dark, float dp) {
             this.host = host;
             this.dark = dark;
             this.dp = dp;
+            // Black default when blur has nothing behind the IME slab.
+            base.setColor(0xFF000000);
             rim.setStyle(Paint.Style.STROKE);
             rim.setStrokeWidth(1.2f * dp);
         }
@@ -2059,7 +2096,6 @@ public final class LiquidKeyboard {
                     dark ? 0x66FFFFFF : 0xE6FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
             sheen.setShader(new LinearGradient(0f, top, 0f, top + 90f * dp,
                     dark ? 0x14FFFFFF : 0x40FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
-            frost = null;
             invalidateSelf();
         }
 
@@ -2070,6 +2106,9 @@ public final class LiquidKeyboard {
             if (!blurTried) {
                 blurTried = true;
                 blur = createBlur(host, 70, r);
+                // SRC hole fill: black default when blur samples nothing behind the IME.
+                // Alpha keeps content visible through the glass when something is there.
+                if (blur != null) blur.setColor(0xCC000000);
             }
             if (blur != null) {
                 blur.setVisible(true, false);
@@ -2080,14 +2119,7 @@ public final class LiquidKeyboard {
             clip.reset();
             clip.addRoundRect(slab, new float[] { r, r, r, r, 0f, 0f, 0f, 0f }, Path.Direction.CW);
             if (blur == null) {
-                if (frost == null) {
-                    frost = new Paint(Paint.ANTI_ALIAS_FLAG);
-                    frost.setShader(new LinearGradient(0f, slab.top, 0f, slab.bottom,
-                            flat ? (dark ? 0xF2121419 : 0xF5E6E9EF)
-                                    : (dark ? 0xE61C1F27 : 0xEEF2F4F8),
-                            dark ? 0xF2121419 : 0xF5E6E9EF, Shader.TileMode.CLAMP));
-                }
-                c.drawPath(clip, frost);
+                c.drawPath(clip, base);
             }
             c.drawPath(clip, tint);
             if (flat) return;
