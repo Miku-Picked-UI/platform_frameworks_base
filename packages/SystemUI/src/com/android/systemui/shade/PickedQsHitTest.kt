@@ -39,7 +39,12 @@ object PickedQsHitTest {
             semantics(view.semanticsOwner.unmergedRootSemanticsNode, out)
             return
         }
-        if (view.isClickable || view.isLongClickable) {
+        if (
+            view.isClickable ||
+                view.isLongClickable ||
+                view.canScrollHorizontally(-1) ||
+                view.canScrollHorizontally(1)
+        ) {
             val loc = IntArray(2)
             view.getLocationInWindow(loc)
             out +=

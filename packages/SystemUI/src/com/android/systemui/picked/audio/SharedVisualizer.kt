@@ -74,7 +74,7 @@ object SharedVisualizer {
             val range = Visualizer.getCaptureSizeRange()
             v.setCaptureSize(max(range[0], min(1024, range[1])))
             v.setScalingMode(Visualizer.SCALING_MODE_AS_PLAYED)
-            val rate = min(Visualizer.getMaxCaptureRate(), 30_000)
+            val rate = min(Visualizer.getMaxCaptureRate(), 20_000)
             v.setDataCaptureListener(
                 object : Visualizer.OnDataCaptureListener {
                     override fun onWaveFormDataCapture(vis: Visualizer?, wf: ByteArray?, sr: Int) {}

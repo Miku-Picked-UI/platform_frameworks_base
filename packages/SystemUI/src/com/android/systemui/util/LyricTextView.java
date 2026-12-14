@@ -35,7 +35,7 @@ public class LyricTextView extends TextView {
     private boolean mTextRtl;
 
     private static final int START_SCROLL_DELAY = 500;
-    private static final int INVALIDATE_DELAY = 10;
+    private static final int INVALIDATE_DELAY = 33;
 
     private final Runnable mStartScrollRunnable = this::startScroll;
     private final Runnable mInvalidateRunnable = this::invalidate;
@@ -60,6 +60,7 @@ public class LyricTextView extends TextView {
     @Override
     protected void onDetachedFromWindow() {
         removeCallbacks(mStartScrollRunnable);
+        removeCallbacks(mInvalidateRunnable);
         super.onDetachedFromWindow();
     }
 
@@ -123,7 +124,9 @@ public class LyricTextView extends TextView {
                     mOffset += mScrollSpeed;
                 }
             }
-            invalidateAfter(INVALIDATE_DELAY);
+            if (isShown() && isAttachedToWindow()) {
+                invalidateAfter(INVALIDATE_DELAY);
+            }
         }
     }
 
@@ -141,6 +144,7 @@ public class LyricTextView extends TextView {
     public void stopScroll() {
         mStopped = true;
         removeCallbacks(mStartScrollRunnable);
+        removeCallbacks(mInvalidateRunnable);
         postInvalidate();
     }
 

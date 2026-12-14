@@ -245,8 +245,8 @@ public final class BackgroundBlurDrawable extends Drawable {
         private final ArraySet<BackgroundBlurDrawable> mDrawables = new ArraySet();
         @GuardedBy("mRtLock")
         private final LongSparseArray<ArraySet<Runnable>> mFrameRtUpdates = new LongSparseArray();
-        private long mLastFrameNumber = 0;
-        private BlurRegion[] mLastFrameBlurRegions = null;
+        private long mLastFrameNumber = -1;
+        private BlurRegion[] mLastFrameBlurRegions = new BlurRegion[0];
         private final ViewRootImpl mViewRoot;
         private BlurRegion[] mTmpBlurRegionsForFrame = new BlurRegion[0];
         private boolean mHasUiUpdates;
@@ -339,7 +339,7 @@ public final class BackgroundBlurDrawable extends Drawable {
                 }
                 frameRtUpdates.add(update);
 
-                if (mLastFrameNumber == frameNumber) {
+                if (mLastFrameNumber == frameNumber && mLastFrameBlurRegions != null) {
                     // The transaction for this frame has already been sent, so we have to manually
                     // trigger sending a transaction here in order to apply this position update
                     handleDispatchBlurTransactionLocked(frameNumber, mLastFrameBlurRegions, true);
@@ -390,6 +390,9 @@ public final class BackgroundBlurDrawable extends Drawable {
         @VisibleForTesting
         public float[][] getBlurRegionsForFrameLocked(long frameNumber,
                 BlurRegion[] blurRegionsForFrame, boolean forceUpdate) {
+            if (blurRegionsForFrame == null) {
+                return null;
+            }
             if (!forceUpdate && (mFrameRtUpdates.size() == 0
                         || mFrameRtUpdates.keyAt(0) > frameNumber)) {
                 return null;
