@@ -59,8 +59,9 @@ class BackToAppTracker private constructor(context: Context) {
     private val _target = MutableStateFlow<Target?>(null)
     val target: StateFlow<Target?> = _target.asStateFlow()
 
-    private val chain = HashSet<Int>()
+    private val originByTask = HashMap<Int, Pair<Int, String>>()
     private var lastTopTaskId = INVALID_TASK_ID
+    private var lastTopPackage: String? = null
     @Volatile private var enabled = false
 
     private val listener =
@@ -71,7 +72,12 @@ class BackToAppTracker private constructor(context: Context) {
 
             override fun onTaskRemoved(taskId: Int) {
                 worker.execute {
-                    chain.remove(taskId)
+                    originByTask.remove(taskId)
+                    originByTask.entries.removeAll { it.value.first == taskId }
+                    if (lastTopTaskId == taskId) {
+                        lastTopTaskId = INVALID_TASK_ID
+                        lastTopPackage = null
+                    }
                     if (_target.value?.taskId == taskId) _target.value = null
                 }
             }
@@ -107,8 +113,9 @@ class BackToAppTracker private constructor(context: Context) {
     private fun refresh() {
         worker.execute {
             if (!enabled) {
-                chain.clear()
+                originByTask.clear()
                 lastTopTaskId = INVALID_TASK_ID
+                lastTopPackage = null
                 _target.value = null
                 return@execute
             }
@@ -120,30 +127,35 @@ class BackToAppTracker private constructor(context: Context) {
     private fun update(top: RunningTaskInfo) {
         val taskId = top.taskId
         val previous = lastTopTaskId
+        val previousPkg = lastTopPackage
         if (top.isSystemSurface()) {
-            chain.clear()
-            lastTopTaskId = taskId
+            originByTask.clear()
+            lastTopTaskId = INVALID_TASK_ID
+            lastTopPackage = null
             _target.value = null
             return
         }
-        val origin = top.launchedFromTaskId
-        if (DEBUG) {
-            Log.d(TAG, "top=$taskId ${top.topActivity} previous=$previous origin=$origin " +
-                "from=${top.launchedFromPackage} chain=$chain")
-        }
+        val topPkg = top.topActivity?.packageName ?: top.baseActivity?.packageName
         if (taskId != previous) {
-            val openedFromPrevious = origin != INVALID_TASK_ID && origin == previous
-            if (previous != INVALID_TASK_ID && !openedFromPrevious) chain.remove(previous)
-            if (openedFromPrevious) chain.add(taskId)
+            if (previous != INVALID_TASK_ID && previousPkg != null && topPkg != previousPkg) {
+                if (originByTask[previous]?.first == taskId) {
+                    originByTask.remove(previous)
+                } else {
+                    originByTask[taskId] = previous to previousPkg
+                }
+            }
             lastTopTaskId = taskId
+            lastTopPackage = topPkg
         }
-        if (origin == INVALID_TASK_ID || top.launchedFromPackage == null) chain.remove(taskId)
-
-        val packageName = top.launchedFromPackage
-        if (taskId !in chain || packageName == null) {
+        val originEntry = originByTask[taskId]
+        if (DEBUG) {
+            Log.d(TAG, "top=$taskId ${top.topActivity} previous=$previous origin=$originEntry")
+        }
+        if (originEntry == null) {
             _target.value = null
             return
         }
+        val (origin, packageName) = originEntry
         if (_target.value?.let { it.taskId == origin && it.packageName == packageName } == true) {
             return
         }

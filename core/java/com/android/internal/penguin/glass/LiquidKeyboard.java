@@ -312,21 +312,7 @@ public final class LiquidKeyboard {
     private boolean mApplyScheduled;
     private boolean mPreDrawAttached;
 
-    private final Runnable mRestyleRunnable = () -> {
-        mApplyScheduled = false;
-        if (mDestroyed) return;
-        View host = mHostRef != null ? mHostRef.get() : null;
-        if (host == null || !host.isAttachedToWindow()) return;
-        try {
-            if (mIsImeWindow) {
-                applyMain(host);
-            } else {
-                applyPopup(host);
-            }
-        } catch (Throwable t) {
-            Log.w(TAG, "apply failed", t);
-        }
-    };
+    private final Runnable mRestyleRunnable;
 
     private final ViewTreeObserver.OnPreDrawListener mPreDrawGuard = () -> {
         try {
@@ -336,22 +322,38 @@ public final class LiquidKeyboard {
         return true;
     };
 
-    private final ViewTreeObserver.OnWindowVisibilityChangeListener mWinVisListener = vis -> {
-        try {
-            boolean shown = (vis == View.VISIBLE);
-            if (mIsImeWindow) {
-                setTiltLight(mContext, shown && isActive());
-                onMainWindowVisibility(shown);
-            }
-        } catch (Throwable ignored) {
-        }
-    };
+    private final ViewTreeObserver.OnWindowVisibilityChangeListener mWinVisListener;
 
     private LiquidKeyboard(Context context, String pkg, boolean isImeWindow) {
         mContext = context.getApplicationContext() != null
                 ? context.getApplicationContext() : context;
         mPackage = pkg;
         mIsImeWindow = isImeWindow;
+        mRestyleRunnable = () -> {
+            mApplyScheduled = false;
+            if (mDestroyed) return;
+            View host = mHostRef != null ? mHostRef.get() : null;
+            if (host == null || !host.isAttachedToWindow()) return;
+            try {
+                if (mIsImeWindow) {
+                    applyMain(host);
+                } else {
+                    applyPopup(host);
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "apply failed", t);
+            }
+        };
+        mWinVisListener = vis -> {
+            try {
+                boolean shown = (vis == View.VISIBLE);
+                if (mIsImeWindow) {
+                    setTiltLight(mContext, shown && isActive());
+                    onMainWindowVisibility(shown);
+                }
+            } catch (Throwable ignored) {
+            }
+        };
         mDensity = context.getResources().getDisplayMetrics().density;
         mMainHandler = new Handler(Looper.getMainLooper());
         readSettings();

@@ -300,7 +300,7 @@ fun VolumePanelSlider(
                         if (isPillStyle) {
                             val trackShape = RoundedCornerShape(trackCornerSize)
                             Modifier.clip(trackShape)
-                                .thenIf(useClearGlass) { Modifier.clearLiquidGlass(trackShape) }
+                                .let { if (useClearGlass) it.clearLiquidGlass(trackShape) else it }
                                 .thenIf(!isOneUi && !isMyUi && !isCos && !useClearGlass) {
                                     Modifier.border(
                                         1.dp,

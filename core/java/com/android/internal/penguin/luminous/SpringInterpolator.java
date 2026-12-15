@@ -5,9 +5,9 @@
 
 package com.android.internal.penguin.luminous;
 
+import android.graphics.animation.FallbackLUTInterpolator;
 import android.graphics.animation.HasNativeInterpolator;
 import android.graphics.animation.NativeInterpolator;
-import android.graphics.animation.NativeInterpolatorFactory;
 import android.view.animation.Interpolator;
 
 @HasNativeInterpolator
@@ -53,8 +53,7 @@ public final class SpringInterpolator implements Interpolator, NativeInterpolato
 
     @Override
     public long createNativeInterpolator() {
-        return NativeInterpolatorFactory.createSpringInterpolator((float) (mOmega * mOmega),
-                (float) mDampingRatio, (float) mVelocity, (float) mDuration);
+        return FallbackLUTInterpolator.createNativeInterpolator(this, getDurationMillis());
     }
 
     private double displacement(double t) {
