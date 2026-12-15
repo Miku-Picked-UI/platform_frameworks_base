@@ -105,7 +105,8 @@ public final class BackgroundBlurDrawable extends Drawable {
 
     @Override
     public void draw(@NonNull Canvas canvas) {
-        if (mRectPath.isEmpty() || !isVisible() || getAlpha() == 0) {
+        if (mRectPath.isEmpty() || !isVisible() || getAlpha() == 0
+                || !canvas.isHardwareAccelerated()) {
             return;
         }
 

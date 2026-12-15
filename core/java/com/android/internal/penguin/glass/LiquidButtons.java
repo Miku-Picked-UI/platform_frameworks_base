@@ -255,19 +255,21 @@ public final class LiquidButtons {
             mRect.set(b);
 
             // Live glass behind the button (SurfaceFlinger draws it as Liquid Glass).
-            if (mBlur == null) {
-                final ViewRootImpl root = mView.getViewRootImpl();
-                if (root != null) {
-                    mBlur = root.createBackgroundBlurDrawable();
-                    mBlur.setXfermode(null);
-                    mBlur.setColor(0);
+            if (canvas.isHardwareAccelerated()) {
+                if (mBlur == null) {
+                    final ViewRootImpl root = mView.getViewRootImpl();
+                    if (root != null) {
+                        mBlur = root.createBackgroundBlurDrawable();
+                        mBlur.setXfermode(null);
+                        mBlur.setColor(0);
+                    }
                 }
-            }
-            if (mBlur != null) {
-                mBlur.setBlurRadius(BLUR_RADIUS);
-                mBlur.setCornerRadius(radius);
-                mBlur.setBounds(b);
-                mBlur.draw(canvas);
+                if (mBlur != null) {
+                    mBlur.setBlurRadius(BLUR_RADIUS);
+                    mBlur.setCornerRadius(radius);
+                    mBlur.setBounds(b);
+                    mBlur.draw(canvas);
+                }
             }
 
             // The button's own color as a translucent tint.

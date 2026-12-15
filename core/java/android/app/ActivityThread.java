@@ -279,6 +279,7 @@ import org.apache.harmony.dalvik.ddmc.DdmVmInternal;
 
 import java.io.File;
 import java.io.FileDescriptor;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -8106,6 +8107,11 @@ public final class ActivityThread extends ClientTransactionHandler
 
         long timestampApplicationOnCreateNs = 0;
         try {
+            if (!data.restrictedBackupMode && !Process.isIsolated()
+                    && "com.samsung.android.scan3d".equals(data.appInfo.packageName)) {
+                preloadDefaultGcamConfig(appContext);
+            }
+
             // If the app is being launched for full backup or restore, bring it up in
             // a restricted environment with the base application class.
             app = data.info.makeApplicationInner(data.restrictedBackupMode, null);
@@ -8257,6 +8263,56 @@ public final class ActivityThread extends ClientTransactionHandler
                     MetricsLoggerWrapper.logPostGcMemorySnapshot();
                 }
             });
+        }
+    }
+
+    private static void preloadDefaultGcamConfig(Context appContext) {
+        if (appContext == null) {
+            return;
+        }
+        final File dataDir = appContext.getDataDir();
+        final File filesDir = appContext.getFilesDir();
+        if (dataDir == null || filesDir == null) {
+            return;
+        }
+        copyPreloadFileIfMissing(
+                new File("/product/etc/gcam/shgv1.2k16.so"),
+                new File(new File(filesDir, "gcastartup_libs"), "shgv1.2k16.so"),
+                0644);
+        copyPreloadFileIfMissing(
+                new File("/product/etc/gcam/JCBv3_S21_EXY_EGOISTv44betaAGC8.4v9.6.agc"),
+                new File(new File(dataDir, "shared_prefs"),
+                        "com.samsung.android.scan3d_preferences.xml"),
+                0660);
+    }
+
+    private static void copyPreloadFileIfMissing(File src, File dst, int mode) {
+        if (dst.exists() || !src.isFile()) {
+            return;
+        }
+        final File parent = dst.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) {
+            return;
+        }
+        final File tmp = new File(parent, dst.getName() + ".preload.tmp");
+        try {
+            try (FileInputStream in = new FileInputStream(src);
+                    FileOutputStream out = new FileOutputStream(tmp)) {
+                final byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                }
+                out.flush();
+                out.getFD().sync();
+            }
+            android.system.Os.chmod(tmp.getPath(), mode);
+            if (!tmp.renameTo(dst)) {
+                tmp.delete();
+            }
+        } catch (Exception e) {
+            tmp.delete();
+            Slog.w(TAG, "Failed to preload " + dst, e);
         }
     }
 
