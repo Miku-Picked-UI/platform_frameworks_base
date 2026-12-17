@@ -102,6 +102,7 @@ constructor(
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                 fitInsetsTypes = 0
                 title = "PickedChargingAnimation"
+                setTrustedOverlay()
                 packageName = context.opPackageName
             }
         try {

@@ -249,6 +249,7 @@ constructor(
                     x = 0
                     y = yPos.coerceIn(dp(48f), (bounds.height() - handleHeight - dp(48f)).coerceAtLeast(dp(48f)))
                     title = "GlassSidebarHandle"
+                    setTrustedOverlay()
                 }
 
         attachHandleTouch(container, lp)
@@ -473,6 +474,7 @@ constructor(
                 )
                 .apply {
                     title = "GlassSidebarPanel"
+                    setTrustedOverlay()
                 }
 
         try {
